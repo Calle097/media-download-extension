@@ -7,9 +7,9 @@ const HOST = 'local.ytdlp_bridge';
 // Logged-in sites: yt-dlp gets your Chrome cookies for these. Each one is a host permission,
 // granted from Options: *://*.youtube.com/* (which covers youtube.com itself too).
 const LOGIN_ALIASES = { 'youtu.be': 'youtube.com' };
-const TWO_PART_SUFFIX = /\.(?:co|com|net|org|gov|edu|ac|ne|or)\.[a-z]{2}$/; // bbc.co.uk, abc.net.au
+const TWO_PART_SUFFIX = /\.(?:co|com|net|org|gov|edu|ac|ne|or)\.[a-z]{2}$/; // example.co.uk, example.net.au
 
-// The site a host name belongs to, as Options lists it: www.bbc.co.uk -> bbc.co.uk,
+// The site a host name belongs to, as Options lists it: www.example.co.uk -> example.co.uk,
 // music.youtube.com -> youtube.com. null for an IP address or a name without a dot.
 function siteOf(hostname) {
   const host = hostname.toLowerCase().replace(/\.$/, '');

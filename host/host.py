@@ -82,8 +82,8 @@ LOGIN_HINT = re.compile(r"\s*Use --(?:cookies|username)")
 # Others pass the site's own words through, without the hint: YouTube's "This video is available to
 # this channel's members on level: ...", say. A login may help there too, if your account has access.
 ACCOUNT_WORDS = re.compile(
-    r"\b(?:sign(?:ed)? ?in|log(?:ged)? ?in|login|members?|members-only|subscribers?|subscription"
-    r"|premium|patrons?|private|registered users)\b",
+    r"\b(?:sign(?:ed)? ?in|log(?:ged)? ?in|members?|subscribers?|subscription|premium|patrons?"
+    r"|private|registered users)\b",
     re.IGNORECASE,
 )
 FOLDERID_DOWNLOADS = uuid.UUID("374DE290-123F-4565-9164-39C4925E467B")
@@ -237,6 +237,10 @@ def plain_text(value, limit):
 def cookie_lines(cookies):
     """cookies.txt lines for the cookies the extension read from Chrome. A cookie that doesn't fit
     the format is left out: a tab or line break in it would start a new field or a new cookie."""
+
+    def flag(yes):
+        return "TRUE" if yes else "FALSE"
+
     lines = []
     for cookie in cookies[:MAX_COOKIES]:
         if not isinstance(cookie, dict):
@@ -253,7 +257,6 @@ def cookie_lines(cookies):
             expires = int(expires)
         else:
             continue
-        flag = lambda yes: "TRUE" if yes else "FALSE"
         lines.append("\t".join([
             ("#HttpOnly_" if cookie.get("httpOnly") is True else "") + domain,
             flag(domain.startswith(".")),  # a leading dot means subdomains get it too
@@ -498,14 +501,19 @@ def partial_files(target, written, since, downloaded=()):
         return []
     target = Path(target)
     folder = os.path.normcase(target.parent)
-    in_folder = lambda paths: {Path(p).name for p in paths if os.path.normcase(Path(p).parent) == folder}
+
+    def in_folder(paths):
+        return {Path(p).name for p in paths if os.path.normcase(Path(p).parent) == folder}
+
+    def partial_forms(names, optional=""):
+        """Those names with a .part, .ytdl or fragment suffix; with optional="?", also without."""
+        forms = [re.escape(name) + rf"(\.part(-Frag\d+)?(\.part)?|\.ytdl){optional}" for name in names]
+        return re.compile("|".join(forms) or "(?!)")  # (?!) matches nothing
+
     streams = in_folder(written) - {target.name}
     finished = streams | {f"{target.stem}.temp{target.suffix}"}
-    partial_forms = lambda names, optional="": re.compile("|".join(
-        re.escape(name) + rf"(\.part(-Frag\d+)?(\.part)?|\.ytdl){optional}" for name in names
-    ) or "(?!)")  # (?!) matches nothing
     in_progress = partial_forms(streams | {target.name})
-    this_run = partial_forms(in_folder(downloaded), optional="?")  # also the finished stream itself
+    this_run = partial_forms(in_folder(downloaded), optional="?")
     try:
         candidates = list(target.parent.iterdir())
     except OSError:
