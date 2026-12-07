@@ -1,7 +1,7 @@
 """Runs every test suite: python tests/run.py
 
 Needs what the extension needs (README, "Requirements"), the helper registered from
-this repo (host\\install.ps1), Node.js, and `npm install` run once in this folder.
+this repo (host\\install.ps1), Node.js, and `npm ci` run once in this folder.
 
 While it runs, host/host.py gets a test hook (the folder dialog answers from a file
 instead of opening); it is always put back, even when a suite fails or you press Ctrl+C.
@@ -56,7 +56,7 @@ def preflight():
         if not shutil.which(tool):
             stop(f"{tool} is not on PATH.")
     if subprocess.run(["node", "-e", "require.resolve('puppeteer-core')"], cwd=TESTS, capture_output=True).returncode:
-        stop("puppeteer-core is missing. Run `npm install` in the tests folder once.")
+        stop("puppeteer-core is missing. Run `npm ci` in the tests folder once.")
     if "YTDLP_BRIDGE_TEST_PICK_FILE" in HOST_PY.read_text(encoding="utf-8"):
         stop("host/host.py still has the test hook from an interrupted run. Restore it: git checkout host/host.py")
     for port in (PORT, COOKIES_PORT):
