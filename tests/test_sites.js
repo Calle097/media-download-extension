@@ -42,6 +42,28 @@ for (const [text, want] of Object.entries(typed)) {
   check(`parseSite(${JSON.stringify(text)}) = ${want}`, got === want, got);
 }
 
+// Chrome lets Options ask only for what the manifest declares as optional, and each pattern asked
+// for must fit inside a single declared one; otherwise: "Only permissions specified in the
+// manifest may be requested". A *:// scheme means http and https, so http://*/* can't hold it.
+function pattern(text) {
+  const m = /^(\*|https?):\/\/([^/]+)(\/.*)$/.exec(text);
+  return m && { scheme: m[1], host: m[2], path: m[3] };
+}
+function fitsIn(asked, declared) {
+  const a = pattern(asked), d = pattern(declared);
+  return Boolean(a && d) && (d.scheme === '*' || d.scheme === a.scheme)
+    && (d.host === '*' || d.host === a.host) && (d.path === '/*' || d.path === a.path);
+}
+const manifest = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json'), 'utf8'));
+const optionalHosts = manifest.optional_host_permissions ?? [];
+check('the rule: *://*.site/* does not fit in http://*/* or https://*/* alone',
+  !fitsIn('*://*.example.com/*', 'http://*/*') && !fitsIn('*://*.example.com/*', 'https://*/*'));
+check('the manifest declares cookies as optional', (manifest.optional_permissions ?? []).includes('cookies'));
+for (const site of ['youtube.com', 'example.co.uk']) {
+  const asked = context.loginOrigin(site);
+  check(`the manifest lets Options ask for ${asked}`, optionalHosts.some(declared => fitsIn(asked, declared)), optionalHosts.join(' '));
+}
+
 (async () => {
   granted = { permissions: [], origins: ['*://*.youtube.com/*'] };
   check('without the cookies permission there are no sites', (await context.loginSites()).length === 0);
