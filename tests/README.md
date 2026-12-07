@@ -6,7 +6,7 @@ These live on the `tests` branch, which is `main` plus this folder. To bring in 
 
 You need everything from the main README's [Requirements](../README.md#requirements), plus:
 - the helper registered from this repo (`host\install.ps1`);
-- [Node.js](https://nodejs.org/), with `npm ci` run once in this folder. That installs puppeteer-core, which drives Chrome, and its dependencies, at exactly the versions in `package-lock.json`. None of them runs an install script, and puppeteer-core doesn't download a browser: the tests use your Chrome.
+- [Node.js](https://nodejs.org/), with `npm ci` run once in this folder. That installs puppeteer-core, which drives Chrome, and its dependencies, at exactly the versions in `package-lock.json`. Unlike `npm install`, it never changes that file, and stops if it doesn't match `package.json`. None of them runs an install script, and puppeteer-core doesn't download a browser: the tests use your Chrome.
 
 Then, from the repo root:
 
