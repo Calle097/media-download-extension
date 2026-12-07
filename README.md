@@ -51,7 +51,7 @@ If a required program is missing, the toolbar icon shows a red **!**; hover over
   - one row per download, with a progress bar, size, speed, time left and **✕** to cancel;
   - **Download this page** and **Download to…** buttons, for starting another download.
 
-  Cancelling stops yt-dlp, and any ffmpeg it started, and deletes that download's partial files, including a `.part` it resumed from an earlier try.
+  Cancelling stops yt-dlp, and any ffmpeg it started, and deletes that download's partial files. That includes a `.part` an earlier try of the same video left behind: it has the same name, so yt-dlp carries on with it, and it goes with the rest.
 - **Right-click → Download with yt-dlp ▸**
   - **Download:** saves to your download folder.
   - **Download to…:** asks for a folder for just this download. The dialog opens in the folder you picked last time.
