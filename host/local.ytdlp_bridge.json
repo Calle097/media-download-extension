@@ -1,0 +1,7 @@
+{
+  "name": "local.ytdlp_bridge",
+  "description": "Runs yt-dlp for the Media Download extension",
+  "path": "host.bat",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://jfgdgkkabcdeanjhomljlcnhclpifgbm/"]
+}
