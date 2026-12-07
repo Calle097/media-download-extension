@@ -34,6 +34,7 @@ import platform
 import re
 import secrets
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -41,6 +42,7 @@ import threading
 import time
 import traceback
 import uuid
+from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from urllib.parse import urlsplit
@@ -294,45 +296,119 @@ def download(channel, url, folder):
     follow(channel, proc, log_path, marker)
 
 
-def stop(proc):
-    """End yt-dlp and everything it started (ffmpeg, deno)."""
-    taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
-    subprocess.run(
-        [str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+def child_processes(pid):
+    """(pid, exe name) of every process whose parent is pid."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.Process32FirstW.argtypes = kernel32.Process32NextW.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot in (None, ctypes.c_void_p(-1).value):
+        return []
     try:
+        entry = PROCESSENTRY32W(dwSize=ctypes.sizeof(PROCESSENTRY32W))
+        found, more = [], kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            if entry.th32ParentProcessID == pid:
+                found.append((entry.th32ProcessID, entry.szExeFile))
+            more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        return found
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+
+def stop(proc):
+    """End yt-dlp and everything it started (ffmpeg, deno).
+
+    yt-dlp.exe is a launcher: it unpacks itself to %TEMP% and runs a copy of itself, then
+    deletes the unpacked files when that copy exits. So the copy's process tree is ended and
+    the launcher left to finish; ending the launcher itself would leave tens of MB behind.
+    Its console host is spared too, since closing the console would end the launcher as well."""
+    taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+
+    def end_tree(pid):
+        subprocess.run(
+            [str(taskkill), "/PID", str(pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+
+    children = [pid for pid, name in child_processes(proc.pid) if name.lower() != "conhost.exe"]
+    for pid in children:
+        end_tree(pid)
+    try:
+        if not children:
+            raise subprocess.TimeoutExpired(proc.args, 0)  # nothing to wait for: not a launcher
         proc.wait(10)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        end_tree(proc.pid)
+        proc.wait(10)
 
 
 def partial_files(target, since):
     """Files a stopped download leaves next to its target: X.webm.part, X.f251.webm(.part),
-    .ytdl and fragment files, X.temp.webm. Never the target itself, and only files written
+    .ytdl and fragment files, X.temp.webm. Never the target itself, and only files created
     since the download started."""
     if not target or not is_local_path(target):
         return []
     target = Path(target)
     stem = re.escape(target.stem)
+    fmt = r"f[\w.=+-]+"  # a format ID, such as f251 or fdash-video=400
     leftover = re.compile(
-        rf"{stem}\.(f[\w-]+\.)?\w+(\.part(-Frag\d+)?(\.part)?|\.ytdl)"  # in progress
-        rf"|{stem}\.f[\w-]+\.\w+"  # one finished stream of a video+audio pair
+        rf"{stem}\.({fmt}\.)?\w+(\.part(-Frag\d+)?(\.part)?|\.ytdl)"  # in progress
+        rf"|{stem}\.{fmt}\.\w+"  # one finished stream of a video+audio pair
         rf"|{stem}\.temp\.\w+"  # merge in progress
     )
     try:
         candidates = list(target.parent.iterdir())
     except OSError:
         return []
-    return [
-        f for f in candidates
-        if leftover.fullmatch(f.name) and f.is_file() and f.stat().st_mtime >= since - 2
-    ]
+    found = []
+    for f in candidates:
+        if not leftover.fullmatch(f.name):
+            continue
+        try:
+            info = f.stat()
+        except OSError:
+            continue  # already gone
+        # Creation time: a rename from .part keeps it, and yt-dlp's --mtime doesn't change it.
+        created = getattr(info, "st_birthtime", info.st_ctime)
+        if stat.S_ISREG(info.st_mode) and created >= since - 2:
+            found.append(f)
+    return found
+
+
+def remove_partial_files(target, since):
+    """Delete a stopped download's partial files; returns how many. A file can stay locked
+    for a moment after its process has ended, so each is tried a few times."""
+    removed = 0
+    for leftover in partial_files(target, since):
+        for _ in range(5):
+            try:
+                leftover.unlink()
+                removed += 1
+                break
+            except FileNotFoundError:
+                break
+            except OSError:
+                time.sleep(0.3)
+    return removed
 
 
 def follow(channel, proc, log_path, marker):
-    """Pass yt-dlp's progress from its log to the extension until yt-dlp exits."""
+    """Pass yt-dlp's progress from its log to the extension until yt-dlp exits, the extension
+    goes away, or the extension cancels (then yt-dlp is stopped and its partial files deleted)."""
     state = {"file": None, "target": None, "error": None, "last_progress": 0.0}
     started = time.time()
 
@@ -366,28 +442,31 @@ def follow(channel, proc, log_path, marker):
 
     pending = ""
     with log_path.open("r", encoding="utf-8", errors="replace", newline="") as f:
+
+        def read_new(final):
+            nonlocal pending
+            chunk = f.read()
+            pending += chunk
+            *lines, pending = pending.split("\n")
+            if final:
+                lines.append(pending)
+                pending = ""
+            for line in lines:
+                if line:
+                    handle(line.rstrip("\r"))
+            return chunk
+
         while not channel.closed.is_set():
             if channel.cancel.is_set():
                 stop(proc)
-                removed = 0
-                for leftover in partial_files(state["target"], started):
-                    try:
-                        leftover.unlink()
-                        removed += 1
-                    except OSError:
-                        pass
+                read_new(final=True)  # it may have announced a new target since the last read
+                removed = remove_partial_files(state["target"], started)
                 log(f"cancelled yt-dlp pid={proc.pid}, removed {removed} partial file(s) ({log_path.name})")
                 channel.send({"type": "done", "ok": False, "cancelled": True, "error": "Cancelled."})
                 return
             exited = proc.poll() is not None  # checked before reading, so its last output is read
-            chunk = f.read()
-            pending += chunk
-            *lines, pending = pending.split("\n")
-            for line in lines:
-                handle(line.rstrip("\r"))
+            chunk = read_new(final=exited)
             if exited:
-                if pending:
-                    handle(pending.rstrip("\r"))
                 break
             if not chunk:
                 time.sleep(0.2)
@@ -505,7 +584,7 @@ def main():
 
 if __name__ == "__main__":
     main()
-    # Skip interpreter shutdown: the disconnect watcher may still be blocked reading stdin,
+    # Skip interpreter shutdown: the listen() thread may still be blocked reading stdin,
     # which makes Python abort with "could not acquire lock" instead of exiting cleanly.
     sys.stdout.flush()
     os._exit(0)

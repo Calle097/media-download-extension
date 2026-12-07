@@ -30,7 +30,9 @@ The extension does nothing on its own. It needs Windows, Chrome, and these progr
 | ffmpeg | Merges video and audio, converts formats | [yt-dlp's ffmpeg builds](https://github.com/yt-dlp/FFmpeg-Builds/releases/latest) (`win64-gpl`). Put its `bin` folder on `PATH`. |
 | deno (recommended) | Without it, some YouTube formats are missing | [deno.com](https://deno.com/) |
 
-If a required program is missing, the toolbar icon shows a red **!**. Hover over it for details, or click it to open the **Setup** list in Options.
+If a required program is missing, the toolbar icon shows a red **!**; hover over it for details.
+- If yt-dlp or the helper is missing, clicking the icon opens the **Setup** list in Options.
+- If only ffmpeg is missing, clicking still downloads, but formats that need merging fail.
 
 ## Setup
 
@@ -60,7 +62,11 @@ If a required program is missing, the toolbar icon shows a red **!**. Hover over
   - **Inside an embedded frame**, such as a video player from another site: that frame's address.
   - **Anywhere else**, including images and selected text: the page's address.
 
-  yt-dlp never saves the page itself. It looks for video or audio at that address, using its support for over 1,700 sites. On other pages, it looks for embedded players and video files. If it finds nothing, nothing is saved and you get a "Download failed" notification. A link that points straight at a file, such as an image, is saved too; yt-dlp may give files it doesn't recognize as media the extension `.unknown_video`.
+  yt-dlp never saves the page itself:
+  - It looks for video or audio at that address, using its support for over 1,700 sites. On other pages, it looks for embedded players and video files.
+  - If it finds nothing, nothing is saved and you get a "Download failed" notification.
+  - A link that points straight at a file is saved too. An image keeps its extension. Anything else (a PDF, a zip, a program) is saved with the extension `.unknown_video`, so nothing is ever saved as a runnable `.exe`.
+- **Twice the same:** starting a download that's already running for the same address and folder just shows "Already downloading".
 - **Options** (right-click the toolbar icon → Options) has three sections:
   - **Setup:** which required programs were found.
   - **Download folder:** pick the default folder, or switch back to Downloads.

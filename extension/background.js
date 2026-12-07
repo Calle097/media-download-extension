@@ -1,14 +1,14 @@
 // Sends URLs to the native helper (host/host.py), which runs yt-dlp, and shows how it goes:
-// progress on the toolbar badge and tooltip, a panel (popup.html) while downloads are running,
+// progress on the toolbar badge and tooltip, a panel (panel.html) while downloads are running,
 // and a notification when each one finishes or fails.
 
 importScripts('helper.js');
 
 const MENU = { parent: 'ytdlp', download: 'ytdlp-download', downloadTo: 'ytdlp-download-to' };
-// key -> { title, percent, speed, eta, downloaded, total, logId, port, done, cancelling }
+// key -> { url, folder, title, percent, speed, eta, downloaded, total, logId, port, done, cancelling }
 const active = new Map();
-const panels = new Set(); // ports of open popup.html panels
-let setupProblems = []; // from runSetupCheck(); shown as "!" on the icon while nothing is downloading
+const panels = new Set(); // ports of open panels
+let setupState = { problems: [], blocking: false }; // last runSetupCheck(): "!" on the icon while idle
 
 chrome.runtime.onInstalled.addListener(() => {
   const contexts = ['page', 'frame', 'link', 'image', 'selection', 'video', 'audio'];
@@ -23,13 +23,13 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup.addListener(() => runSetupCheck());
 
 chrome.storage.session.get('setup').then(({ setup }) => {
-  setupProblems = setup?.problems ?? [];
+  setupState = setup ?? setupState;
   render();
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'session' && changes.setup) {
-    setupProblems = changes.setup.newValue?.problems ?? [];
+    setupState = changes.setup.newValue ?? { problems: [], blocking: false };
     render();
   }
 });
@@ -40,7 +40,10 @@ chrome.action.onClicked.addListener(tab => startDownload(tab.url));
 chrome.runtime.onConnect.addListener(port => {
   if (port.name !== 'panel') return;
   panels.add(port);
-  port.onDisconnect.addListener(() => panels.delete(port));
+  port.onDisconnect.addListener(() => {
+    panels.delete(port);
+    render(); // the icon may go back to one-click download now
+  });
   port.onMessage.addListener(msg => {
     if (msg.type === 'cancel') cancel(msg.key);
     if (msg.type === 'start') startDownload(msg.url, { pickFolder: Boolean(msg.pickFolder) });
@@ -77,13 +80,16 @@ chrome.notifications.onClicked.addListener(async id => {
 chrome.notifications.onClosed.addListener(id => chrome.storage.session.remove(id));
 
 // A link wins. A <video>/<audio> source is used only if it is a real http(s) URL;
-// blob: and data: sources mean the page streams it. Otherwise the embedded frame that was
-// right-clicked (an embedded player, say), or else the page.
+// blob: and data: sources mean the page streams it. Next comes the embedded frame that was
+// right-clicked (an embedded player, say), unless it has no web address of its own
+// (about:blank, often an ad); then the page.
 function urlFromMenu(info, tab) {
+  const web = url => /^https?:/i.test(url ?? '');
   if (info.linkUrl) return info.linkUrl;
   const media = info.mediaType === 'video' || info.mediaType === 'audio';
-  if (media && /^https?:/i.test(info.srcUrl ?? '')) return info.srcUrl;
-  return info.frameUrl ?? info.pageUrl ?? tab?.url;
+  if (media && web(info.srcUrl)) return info.srcUrl;
+  if (web(info.frameUrl)) return info.frameUrl;
+  return info.pageUrl ?? tab?.url;
 }
 
 // If the last check found a problem, check again (it may be fixed by now). When no download
@@ -122,10 +128,17 @@ async function startDownload(url, { pickFolder = false } = {}) {
     }
   }
 
+  // Two yt-dlp runs writing the same file would trip over each other's partial files.
+  // (No await between this check and active.set below, so a double-click can't slip through.)
+  if ([...active.values()].some(job => job.url === url && job.folder === folder)) {
+    notify({ title: 'Already downloading', message: url });
+    return;
+  }
+
   // An open port also keeps this service worker alive until the download ends.
   const port = chrome.runtime.connectNative(HOST);
   const key = crypto.randomUUID();
-  const job = { title: url, percent: null, logId: null, port, done: false, cancelling: false };
+  const job = { url, folder, title: url, percent: null, logId: null, port, done: false, cancelling: false };
   active.set(key, job);
   render();
   port.onMessage.addListener(msg => onHelperMessage(key, job, msg));
@@ -193,27 +206,25 @@ function finish(key, job, result) {
 
 // Badge: progress of a single download, or the number of downloads running; the tooltip has
 // a line per download. With nothing running, a red "!" if the setup check found a problem.
-// While anything runs, clicking the icon opens the panel instead of starting a download.
+// While anything runs, or a panel is still open, clicking the icon opens (or closes) the panel
+// instead of starting a download.
 function render() {
   const jobs = [...active.values()];
-  chrome.action.setPopup({ popup: jobs.length ? 'popup.html' : '' });
+  chrome.action.setPopup({ popup: jobs.length || panels.size ? 'panel.html' : '' });
   const downloads = snapshot();
-  for (const panel of panels) {
-    try {
-      panel.postMessage({ downloads });
-    } catch {
-      panels.delete(panel); // closed between its disconnect event and now
-    }
-  }
-  if (!jobs.length && setupProblems.length) {
+  for (const panel of panels) panel.postMessage({ downloads });
+  if (!jobs.length && setupState.problems.length) {
+    const next = setupState.blocking ? 'Click for details.' : 'Details: Options → Setup.';
     chrome.action.setBadgeBackgroundColor({ color: '#d93025' });
     chrome.action.setBadgeText({ text: '!' });
-    chrome.action.setTitle({ title: `yt-dlp setup problem:\n${setupProblems.join('\n')}\nClick for details.` });
+    chrome.action.setTitle({ title: `yt-dlp setup problem:\n${setupState.problems.join('\n')}\n${next}` });
     return;
   }
-  const single = jobs.length === 1 && (jobs[0].percent == null ? '…' : `${Math.floor(jobs[0].percent)}%`);
+  let badge = '';
+  if (jobs.length > 1) badge = String(jobs.length);
+  else if (jobs.length === 1) badge = jobs[0].percent == null ? '…' : `${Math.floor(jobs[0].percent)}%`;
   chrome.action.setBadgeBackgroundColor({ color: '#1a73e8' });
-  chrome.action.setBadgeText({ text: single || (jobs.length > 1 ? String(jobs.length) : '') });
+  chrome.action.setBadgeText({ text: badge });
   chrome.action.setTitle({
     title: jobs.length
       ? `${jobs.map(job => `${describeProgress(job)}  ${job.title}`).join('\n')}\nClick to see or cancel downloads.`

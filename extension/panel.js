@@ -5,6 +5,10 @@ const $ = id => document.getElementById(id);
 const port = chrome.runtime.connect({ name: 'panel' });
 const rows = new Map(); // download key -> <li>
 
+// Chrome stops the background script when nothing has happened for a while; the buttons
+// couldn't reach it any more, so close rather than look alive.
+port.onDisconnect.addListener(() => window.close());
+
 port.onMessage.addListener(({ downloads }) => {
   const keys = new Set(downloads.map(d => d.key));
   for (const [key, li] of rows) {

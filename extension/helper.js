@@ -1,25 +1,31 @@
-// Shared by background.js, options.js and popup.js: requests to the native helper
+// Shared by background.js, options.js and panel.js: requests to the native helper
 // (host/host.py), the setup check, and how download progress is written out.
 
 const HOST = 'local.ytdlp_bridge';
 
+// "850 B", "12.3 MB", "450 MB". The thresholds sit where rounding would otherwise print
+// "1000 KB" or "100.0 MB".
 function formatBytes(bytes) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let i = 0;
-  while (bytes >= 1000 && i < units.length - 1) {
+  while (bytes >= 999.5 && i < units.length - 1) {
     bytes /= 1000;
     i++;
   }
-  return `${bytes >= 100 || i === 0 ? Math.round(bytes) : bytes.toFixed(1)} ${units[i]}`;
+  return `${bytes >= 99.95 || i === 0 ? Math.round(bytes) : bytes.toFixed(1)} ${units[i]}`;
 }
 
+// "35 s left", "4 min left", "1 h 5 min left". Rounded first, so never "60 s" or "60 min".
 function formatTimeLeft(seconds) {
-  if (seconds < 60) return `${Math.round(seconds)} s left`;
-  if (seconds < 3600) return `${Math.round(seconds / 60)} min left`;
-  return `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min left`;
+  const s = Math.round(seconds);
+  if (s < 60) return `${s} s left`;
+  const minutes = Math.round(s / 60);
+  if (minutes < 60) return `${minutes} min left`;
+  const hours = `${Math.floor(minutes / 60)} h`;
+  return minutes % 60 ? `${hours} ${minutes % 60} min left` : `${hours} left`;
 }
 
-// "42% · 12.3 of 45.6 MB · 1.2 MB/s · 35 s left" (size only if asked), or a word for the
+// "42% · 12.3 MB of 45.6 MB · 1.2 MB/s · 35 s left" (size only if asked), or a word for the
 // moments without numbers. A video+audio download runs from 0 to 100% once per stream.
 function describeProgress(job, { withSize = false } = {}) {
   if (job.cancelling) return 'Cancelling…';
