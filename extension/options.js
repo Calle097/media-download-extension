@@ -137,7 +137,9 @@ async function showPendingLogin() {
   const { pendingLogin } = await chrome.storage.session.get('pendingLogin');
   if (!pendingLogin) return;
   const site = siteOf(new URL(pendingLogin.url).hostname);
-  $('pending-text').textContent = `“${pendingLogin.title}” needs an account on ${site}.`;
+  // The title is still the address when yt-dlp failed before it found one.
+  const known = pendingLogin.title && pendingLogin.title !== pendingLogin.url;
+  $('pending-text').textContent = `${known ? `“${pendingLogin.title}”` : 'This video'} needs an account on ${site}.`;
   $('pending-allow').textContent = `Use my Chrome login for ${site} and try again`;
   $('pending').hidden = false;
   $('pending-allow').addEventListener('click', async () => {
@@ -149,7 +151,7 @@ async function showPendingLogin() {
       showSiteError(e.message);
       return;
     }
-    $('pending-text').textContent = `Downloading “${pendingLogin.title}” again, with your login for ${site}.`;
+    $('pending-text').textContent = `Downloading ${known ? `“${pendingLogin.title}”` : 'it'} again, with your login for ${site}.`;
     $('pending-allow').hidden = true;
   });
   $('logins').scrollIntoView();
