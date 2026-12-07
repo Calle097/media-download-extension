@@ -6,13 +6,17 @@ byte order) followed by that many bytes of UTF-8 JSON. stdout carries only those
 messages, so nothing here may print(); diagnostics go to host.log.
 
 Requests from the extension:
-  {"type": "download", "url": ...}    on a connectNative() port. The helper answers with
-      {"type": "started", "id", "log"}
+  {"type": "download", "url": ..., "folder": ...}
+      on a connectNative() port. folder is optional (default: the Downloads folder).
+      The helper answers with
+      {"type": "started", "id", "log", "folder"}
       {"type": "title", "title"}
       {"type": "progress", "status", "percent", "downloaded", "total", "speed", "eta"}  (repeated)
       {"type": "done", "ok": true, "file"} or {"type": "done", "ok": false, "error"}
     and exits. If the extension goes away first (Chrome closed, extension reloaded),
     the helper exits early and yt-dlp keeps running; its log is still written.
+  {"type": "pick_folder", "initial": ..., "title": ...}
+      shows a folder dialog; answers {"ok": true, "folder": path, or null if cancelled}
   {"type": "open_log", "id": ...}     opens that download's log; answers {"ok": ...}
   {"type": "show_file", "path": ...}  selects the file in Explorer; answers {"ok": ...}
 """
@@ -101,9 +105,6 @@ class Channel:
 
 
 def downloads_dir():
-    override = os.environ.get("YTDLP_BRIDGE_DOWNLOAD_DIR")  # used by the tests
-    if override:
-        return Path(override)
     try:
         folder_id = ctypes.create_string_buffer(FOLDERID_DOWNLOADS.bytes_le, 16)
         path = ctypes.c_wchar_p()
@@ -115,6 +116,15 @@ def downloads_dir():
     except (AttributeError, OSError):
         pass
     return Path.home() / "Downloads"
+
+
+def resolve_folder(folder):
+    """The folder the extension asked for, or the Downloads folder if it sent none."""
+    if not folder:
+        return downloads_dir()
+    if not isinstance(folder, str) or len(folder) > 1000 or not Path(folder).is_absolute():
+        raise ValueError(f"Not a full folder path: {str(folder)[:200]}")
+    return Path(folder)
 
 
 def valid_url(url):
@@ -161,17 +171,25 @@ def parse_progress(line):
     }
 
 
-def download(channel, url):
+def download(channel, url, folder):
     ytdlp = shutil.which("yt-dlp")
     if not ytdlp:
         channel.send({"type": "done", "ok": False, "error": "yt-dlp was not found on PATH."})
         return
+    try:
+        folder = resolve_folder(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+    except ValueError as e:
+        channel.send({"type": "done", "ok": False, "error": str(e)})
+        return
+    except OSError as e:
+        channel.send({"type": "done", "ok": False, "error": f"Can't save to {folder}: {e.strerror or e}"})
+        return
 
-    folder = downloads_dir()
-    folder.mkdir(parents=True, exist_ok=True)
     log_id, log_path = new_log()
     cmd = [
         ytdlp,
+        "--paths", str(folder),  # beats a -P in the yt-dlp config; an absolute -o there still wins
         "--newline",
         "--encoding", "utf-8",  # otherwise non-Latin titles are dropped from the output
         "--no-playlist",  # a watch URL with &list= gets the video, not the whole playlist
@@ -186,7 +204,6 @@ def download(channel, url):
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = SW_HIDE
-    # cwd decides where files land, unless the yt-dlp config sets -P or an absolute -o.
     with log_path.open("wb") as out:
         out.write(f"[bridge] url: {url}\n[bridge] folder: {folder}\n".encode("utf-8"))
         out.write(f"[bridge] command: {subprocess.list2cmdline(cmd)}\n".encode("utf-8"))
@@ -201,7 +218,7 @@ def download(channel, url):
             startupinfo=startup,
         )
     log(f"started yt-dlp pid={proc.pid} log={log_path.name} url={url}")
-    channel.send({"type": "started", "id": log_id, "log": str(log_path)})
+    channel.send({"type": "started", "id": log_id, "log": str(log_path), "folder": str(folder)})
     follow(channel, proc, log_path)
 
 
@@ -251,6 +268,35 @@ def follow(channel, proc, log_path):
         channel.send({"type": "done", "ok": False, "error": error})
 
 
+def pick_folder(channel, initial, title):
+    test_answer = os.environ.get("YTDLP_BRIDGE_TEST_PICK_FILE")  # lets the automated tests answer
+    if test_answer:
+        chosen = Path(test_answer).read_text(encoding="utf-8").strip()
+    else:
+        chosen = ask_for_folder(initial, title)
+    channel.send({"ok": True, "folder": str(Path(chosen)) if chosen else None})
+
+
+def ask_for_folder(initial, title):
+    """Show the standard Windows folder dialog. Returns the chosen path, or "" if cancelled."""
+    import tkinter
+    from tkinter import filedialog
+
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # otherwise the dialog is blurry when scaled
+    except (AttributeError, OSError):
+        pass
+    root = tkinter.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)  # Chrome starts us in the background; keep the dialog on top
+    try:
+        start = initial if isinstance(initial, str) and Path(initial).is_dir() else str(downloads_dir())
+        title = title if isinstance(title, str) and title else "Choose a download folder"
+        return filedialog.askdirectory(parent=root, initialdir=start, title=title[:120]) or ""
+    finally:
+        root.destroy()
+
+
 def open_log(channel, log_id):
     path = LOG_DIR / f"{log_id}.log"
     if isinstance(log_id, str) and LOG_ID.match(log_id) and path.is_file():
@@ -282,7 +328,9 @@ def main():
                 channel.send({"type": "done", "ok": False, "error": f"Not an http(s) URL: {str(url)[:200]}"})
                 return
             channel.watch_for_disconnect()
-            download(channel, url)
+            download(channel, url, request.get("folder"))
+        elif kind == "pick_folder":
+            pick_folder(channel, request.get("initial"), request.get("title"))
         elif kind == "open_log":
             open_log(channel, request.get("id"))
         elif kind == "show_file":

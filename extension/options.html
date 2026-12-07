@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Media Download (yt-dlp) options</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <section>
+    <h2>Download folder</h2>
+    <p class="folder" id="folder">…</p>
+    <div class="buttons">
+      <button id="change">Change…</button>
+      <button id="reset">Use Downloads</button>
+    </div>
+    <p class="hint">To pick a folder for a single download, right-click and choose
+      <b>Download with yt-dlp ▸ Download to…</b></p>
+    <p class="error" id="error" hidden></p>
+  </section>
+
+  <section>
+    <h2>Keyboard shortcuts</h2>
+    <dl id="shortcuts"></dl>
+    <button id="edit-shortcuts" class="link">Set shortcuts</button>
+  </section>
+
+  <script src="helper.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

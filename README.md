@@ -33,8 +33,14 @@ You need Chrome, plus Python, yt-dlp and ffmpeg on `PATH`. yt-dlp uses ffmpeg to
 
 ## Use
 
-- **Toolbar button:** downloads the current tab.
-- **Right-click → Download with yt-dlp:** on a link it downloads the link, on a video or audio element it downloads that file. Anywhere else on the page it downloads the page.
+- **Toolbar button:** downloads the current tab to your download folder.
+- **Right-click → Download with yt-dlp ▸**
+  - **Download:** saves to your download folder.
+  - **Download to…:** asks for a folder for just this download. The dialog opens in the folder you picked last time.
+
+  Both work on a link (the link is downloaded) or a video or audio element (that file). Anywhere else on the page, they download the page.
+- **Options** (right-click the toolbar icon → Options): choose the default download folder, or go back to Downloads.
+- **Keyboard shortcuts:** "Download this page" and "Download to…" exist but have no keys assigned. Set them at `chrome://extensions/shortcuts`.
 - **Badge:** shows `42%` for one download, or the number of downloads running. Hover for titles.
 - **Notification when done:** click it to show the file in Explorer. If the download failed, clicking it opens the log.
 
@@ -44,7 +50,7 @@ Defaults the helper adds: `--no-playlist`, so a watch URL with `&list=` gets onl
 
 | What | Where |
 | --- | --- |
-| Downloads | Your Downloads folder, unless your yt-dlp config sets `-P` or an absolute `-o` |
+| Downloads | The folder from Options (default: your Downloads folder), or the one picked with **Download to…**. Passed to yt-dlp as `-P`, so it beats a `-P` in your yt-dlp config. An absolute `-o` there still wins. |
 | yt-dlp settings | yt-dlp's own config file, e.g. `%APPDATA%\yt-dlp\config.txt` (format, filename template, …) |
 | One log per download | `%LOCALAPPDATA%\yt-dlp-bridge\logs\` (newest 100 kept) |
 | Helper's own log | `%LOCALAPPDATA%\yt-dlp-bridge\host.log` |
