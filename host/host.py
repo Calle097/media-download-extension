@@ -59,9 +59,11 @@ PROGRESS_INTERVAL = 0.3  # seconds between progress messages to the extension
 MAX_MESSAGE = 1024 * 1024  # requests are tiny; refuse anything bigger
 MAX_TEXT = 500  # longest title or error passed on to the extension
 
+# One progress line: numbers yt-dlp doesn't know come out as "NA". The last field is the file
+# being written, as JSON; a Windows file name can't contain "|".
 PROGRESS_FIELDS = (
     "%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|"
-    "%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s"
+    "%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.filename)j"
 )
 LOG_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 LOCAL_DRIVE = re.compile(r"[A-Za-z]:")
@@ -215,7 +217,8 @@ def number(text):
 
 
 def parse_progress(fields):
-    status, downloaded, total, estimate, speed, eta = (fields.split("|") + ["NA"] * 6)[:6]
+    """fields: status, downloaded, total, estimated total, speed and ETA, as yt-dlp printed them."""
+    status, downloaded, total, estimate, speed, eta = (list(fields) + ["NA"] * 6)[:6]
     downloaded, total = number(downloaded), number(total) or number(estimate)
     percent = round(downloaded / total * 100, 1) if downloaded is not None and total else None
     return {
@@ -356,27 +359,28 @@ def stop(proc):
         proc.wait(10)
 
 
-def partial_files(target, since):
-    """Files a stopped download leaves next to its target: X.webm.part, X.f251.webm(.part),
-    .ytdl and fragment files, X.temp.webm. Never the target itself, and only files created
-    since the download started."""
+def partial_files(target, written, since):
+    """The files a stopped download leaves behind, by exact name. `written` holds the files
+    yt-dlp reported writing; with a video+audio pair those are its two streams (X.f137.mp4,
+    X.f251.webm), and the target is X.mkv. Found are those files and the target with a .part,
+    .ytdl or fragment suffix, finished streams, and the merge's X.temp.mkv. Never the target
+    itself, and only files in the target's folder created since `since`."""
     if not target or not is_local_path(target):
         return []
     target = Path(target)
-    stem = re.escape(target.stem)
-    fmt = r"f[\w.=+-]+"  # a format ID, such as f251 or fdash-video=400
-    leftover = re.compile(
-        rf"{stem}\.({fmt}\.)?\w+(\.part(-Frag\d+)?(\.part)?|\.ytdl)"  # in progress
-        rf"|{stem}\.{fmt}\.\w+"  # one finished stream of a video+audio pair
-        rf"|{stem}\.temp\.\w+"  # merge in progress
-    )
+    folder = os.path.normcase(target.parent)
+    streams = {Path(p).name for p in written if os.path.normcase(Path(p).parent) == folder} - {target.name}
+    finished = streams | {f"{target.stem}.temp{target.suffix}"}
+    in_progress = re.compile("|".join(
+        re.escape(name) + r"(\.part(-Frag\d+)?(\.part)?|\.ytdl)" for name in streams | {target.name}
+    ))
     try:
         candidates = list(target.parent.iterdir())
     except OSError:
         return []
     found = []
     for f in candidates:
-        if not leftover.fullmatch(f.name):
+        if f.name not in finished and not in_progress.fullmatch(f.name):
             continue
         try:
             info = f.stat()
@@ -389,11 +393,11 @@ def partial_files(target, since):
     return found
 
 
-def remove_partial_files(target, since):
+def remove_partial_files(target, written, since):
     """Delete a stopped download's partial files; returns how many. A file can stay locked
     for a moment after its process has ended, so each is tried a few times."""
     removed = 0
-    for leftover in partial_files(target, since):
+    for leftover in partial_files(target, written, since):
         for _ in range(5):
             try:
                 leftover.unlink()
@@ -409,7 +413,7 @@ def remove_partial_files(target, since):
 def follow(channel, proc, log_path, marker):
     """Pass yt-dlp's progress from its log to the extension until yt-dlp exits, the extension
     goes away, or the extension cancels (then yt-dlp is stopped and its partial files deleted)."""
-    state = {"file": None, "target": None, "error": None, "last_progress": 0.0}
+    state = {"file": None, "target": None, "written": set(), "error": None, "last_progress": 0.0}
     started = time.time()
 
     def decoded(value):
@@ -426,7 +430,10 @@ def follow(channel, proc, log_path, marker):
             return
         kind, _, value = line[len(marker):].partition(" ")
         if kind == "progress":
-            progress = parse_progress(value)
+            fields = value.split("|", 6)
+            if len(fields) == 7 and (name := decoded(fields[6])):
+                state["written"].add(name)
+            progress = parse_progress(fields[:6])
             now = time.monotonic()
             if progress["status"] != "downloading" or now - state["last_progress"] >= PROGRESS_INTERVAL:
                 state["last_progress"] = now
@@ -459,8 +466,8 @@ def follow(channel, proc, log_path, marker):
         while not channel.closed.is_set():
             if channel.cancel.is_set():
                 stop(proc)
-                read_new(final=True)  # it may have announced a new target since the last read
-                removed = remove_partial_files(state["target"], started)
+                read_new(final=True)  # it may have reported more files since the last read
+                removed = remove_partial_files(state["target"], state["written"], started)
                 log(f"cancelled yt-dlp pid={proc.pid}, removed {removed} partial file(s) ({log_path.name})")
                 channel.send({"type": "done", "ok": False, "cancelled": True, "error": "Cancelled."})
                 return
