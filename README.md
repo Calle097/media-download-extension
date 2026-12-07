@@ -54,11 +54,13 @@ If a required program is missing, the toolbar icon shows a red **!**. Hover over
   - **Download:** saves to your download folder.
   - **Download to…:** asks for a folder for just this download. The dialog opens in the folder you picked last time.
 
-  What gets downloaded depends on where you right-click:
-  - **A link:** the link.
-  - **A video or audio element:** its file if it has a plain http(s) address, otherwise the page.
-  - **Inside an embedded frame**, such as a video player from another site: that frame.
-  - **Anywhere else**, including images and selected text: the page.
+  Which address yt-dlp gets depends on where you right-click:
+  - **A link:** the link's address.
+  - **A video or audio element:** its file, if it has a plain http(s) address. Otherwise the page's address.
+  - **Inside an embedded frame**, such as a video player from another site: that frame's address.
+  - **Anywhere else**, including images and selected text: the page's address.
+
+  yt-dlp never saves the page itself. It looks for video or audio at that address, using its support for over 1,700 sites. On other pages, it looks for embedded players and video files. If it finds nothing, nothing is saved and you get a "Download failed" notification. A link that points straight at a file, such as an image, is saved too; yt-dlp may give files it doesn't recognize as media the extension `.unknown_video`.
 - **Options** (right-click the toolbar icon → Options) has three sections:
   - **Setup:** which required programs were found.
   - **Download folder:** pick the default folder, or switch back to Downloads.
