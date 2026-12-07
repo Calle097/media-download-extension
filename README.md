@@ -1,6 +1,6 @@
 # Media Download Extension
 
-A personal Chrome extension for Windows that downloads the current page, a link or a video with [yt-dlp](https://github.com/yt-dlp/yt-dlp). Mostly useful for those site supported by yt-dlp that do not have an easy way to download things like YouTube or X.com.
+A personal Chrome extension for Windows that downloads the current page, a link or a video with [yt-dlp](https://github.com/yt-dlp/yt-dlp). Mostly useful for those sites supported by yt-dlp that do not have an easy way to download things like YouTube or X.com.
 
 ## How it works
 
