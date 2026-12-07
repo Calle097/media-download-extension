@@ -1,6 +1,6 @@
 # Media Download Extension
 
-A personal Chrome extension for Windows that downloads the current page, a link or a video with [yt-dlp](https://github.com/yt-dlp/yt-dlp). Mostly useful for those sites supported by yt-dlp that do not have an easy way to download things like YouTube or X.com.
+A personal Chrome extension for Windows that downloads the current page, a link or a video with [yt-dlp](https://github.com/yt-dlp/yt-dlp). Mostly useful for those sites supported by yt-dlp that do not have an easy way to download things like YouTube or X.
 
 ## How it works
 
@@ -119,6 +119,14 @@ powershell -ExecutionPolicy Bypass -File host\uninstall.ps1
 ```
 
 Then remove the extension in `chrome://extensions`. Logs stay in `%LOCALAPPDATA%\yt-dlp-bridge` until you delete them.
+
+## Plans
+
+- **Pick the format:** a window to choose the quality, or audio only, before a download starts.
+- **Logged-in downloads:** give yt-dlp Chrome's cookies for sites you allow, so videos that need an account work.
+- **Whole playlists:** an option to download every video in a playlist, not just the one you're on.
+
+More detail, and smaller ideas, on the [`ideas` branch](https://github.com/Calle097/media-download-extension/blob/ideas/IDEAS.md).
 
 ## License
 
