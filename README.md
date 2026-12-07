@@ -51,7 +51,7 @@ If a required program is missing, the toolbar icon shows a red **!**; hover over
   - one row per download, with a progress bar, size, speed, time left and **✕** to cancel;
   - **Download this page** and **Download to…** buttons, for starting another download.
 
-  Cancelling stops yt-dlp, and any ffmpeg it started, and deletes that download's partial files.
+  Cancelling stops yt-dlp, and any ffmpeg it started, and deletes that download's partial files, including a `.part` it resumed from an earlier try.
 - **Right-click → Download with yt-dlp ▸**
   - **Download:** saves to your download folder.
   - **Download to…:** asks for a folder for just this download. The dialog opens in the folder you picked last time.
@@ -90,7 +90,7 @@ If a required program is missing, the toolbar icon shows a red **!**; hover over
 | Downloads | The folder from Options (default: your Downloads folder), or the one picked with **Download to…**. It's passed to yt-dlp as `-P`, so it beats a `-P` in your yt-dlp config, but an absolute `-o` there still wins. |
 | yt-dlp settings | Only `%APPDATA%\yt-dlp\config.txt` (format, filename template, …). yt-dlp's other config locations are ignored on purpose; see [Security](#security). |
 | One log per download | `%LOCALAPPDATA%\yt-dlp-bridge\logs\` (newest 100 kept) |
-| A logged-in site's cookies | `%LOCALAPPDATA%\yt-dlp-bridge\cookies\`, for a second or two per download; see [Security](#security). |
+| A logged-in site's cookies | `%LOCALAPPDATA%\yt-dlp-bridge\cookies\`, for a few seconds per download; see [Security](#security). |
 | Helper's own log | `%LOCALAPPDATA%\yt-dlp-bridge\host.log` |
 
 ## Security
@@ -109,7 +109,7 @@ The helper runs programs on your PC on behalf of a browser, so it's built to kee
 - **Your cookies only go to yt-dlp, and don't stay on disk.**
   - They're sent only for the sites you added under **Logged-in sites**, and only that site's cookies.
   - yt-dlp gets them in a file with a random name in the helper's own folder. Only the file's path goes on yt-dlp's command line, and logs only say how many cookies there were.
-  - yt-dlp reads the file on its first request and keeps the cookies in memory. The helper deletes the file as soon as yt-dlp has found the video, usually a second or two after starting.
+  - yt-dlp reads the file on its first request and keeps the cookies in memory. The helper deletes the file as soon as yt-dlp has found the video, usually a few seconds after it starts.
   - yt-dlp writes its cookies back into the file when it exits, so the helper deletes it again then. If Chrome closes mid-download, the helper stays until yt-dlp exits, to do that.
   - If a helper never gets to it (a crash or a power cut), the next one to start deletes any cookie file it finds. A file that's still needed is held open by its helper, so it can't be deleted that way.
 - **Keep it updated.** yt-dlp and ffmpeg process content straight from websites, so run `yt-dlp -U` and update ffmpeg now and then.
@@ -118,7 +118,7 @@ The helper runs programs on your PC on behalf of a browser, so it's built to kee
 Known limits:
 - `--no-playlist` is always passed, so a watch URL with `&list=` gets only that video. A playlist or channel URL still downloads every item. Cancel it from the panel; items that already finished stay.
 - Logs keep the full URL of every download in `%LOCALAPPDATA%\yt-dlp-bridge`.
-- For a logged-in site, its cookies are in a file for the first second or two of each download, and for a moment at the end. Any program running as you could read them then.
+- For a logged-in site, its cookies are in a file for the first few seconds of each download, and for a moment at the end. Any program running as you could read them then.
 
 ## Troubleshooting
 

@@ -82,7 +82,7 @@ async function renderSites() {
   $('sites').replaceChildren(...sites.map(site => {
     const remove = element('button', 'Remove');
     remove.className = 'link';
-    remove.addEventListener('click', () => removeSite(site));
+    remove.addEventListener('click', () => removeSite(site).catch(e => showSiteError(e.message)));
     const li = element('li', '');
     li.append(element('span', site), remove);
     return li;
@@ -121,7 +121,7 @@ $('add-site').addEventListener('submit', async event => {
   showSiteError('');
   const site = parseSite($('site').value);
   if (!site) {
-    showSiteError('Type a site\'s address, like youtube.com.');
+    showSiteError("Type a site's address, like youtube.com.");
     return;
   }
   try {
@@ -138,8 +138,8 @@ async function showPendingLogin() {
   if (!pendingLogin) return;
   const site = siteOf(new URL(pendingLogin.url).hostname);
   // The title is still the address when yt-dlp failed before it found one.
-  const known = pendingLogin.title && pendingLogin.title !== pendingLogin.url;
-  $('pending-text').textContent = `${known ? `“${pendingLogin.title}”` : 'This video'} needs an account on ${site}.`;
+  const quoted = pendingLogin.title && pendingLogin.title !== pendingLogin.url ? `“${pendingLogin.title}”` : null;
+  $('pending-text').textContent = `${quoted ?? 'This video'} needs an account on ${site}.`;
   $('pending-allow').textContent = `Use my Chrome login for ${site} and try again`;
   $('pending').hidden = false;
   $('pending-allow').addEventListener('click', async () => {
@@ -151,7 +151,7 @@ async function showPendingLogin() {
       showSiteError(e.message);
       return;
     }
-    $('pending-text').textContent = `Downloading ${known ? `“${pendingLogin.title}”` : 'it'} again, with your login for ${site}.`;
+    $('pending-text').textContent = `Downloading ${quoted ?? 'it'} again, with your login for ${site}.`;
     $('pending-allow').hidden = true;
   });
   $('logins').scrollIntoView();
