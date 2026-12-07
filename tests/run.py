@@ -23,6 +23,7 @@ HOST_PY = REPO / "host" / "host.py"
 SAMPLE = WORK / "sample.webm"
 LOG_DIR = Path(os.environ["LOCALAPPDATA"]) / "yt-dlp-bridge" / "logs"
 PORT = 8765  # the local test server; the suites use http://127.0.0.1:8765
+COOKIES_PORT = 8766  # test_cookies.py's own server
 
 HOOK_ANCHOR = "    chosen = ask_for_folder(initial, title)"
 HOOK = [
@@ -32,6 +33,8 @@ HOOK = [
 SUITES = [
     ("security", [sys.executable, "test_security.py"]),
     ("cancel", [sys.executable, "test_cancel.py"]),
+    ("cookies", [sys.executable, "test_cookies.py"]),
+    ("sites", ["node", "test_sites.js"]),
     ("chrome", ["node", "e2e.js"]),
 ]
 
@@ -56,9 +59,10 @@ def preflight():
         stop("puppeteer-core is missing. Run `npm install` in the tests folder once.")
     if "YTDLP_BRIDGE_TEST_PICK_FILE" in HOST_PY.read_text(encoding="utf-8"):
         stop("host/host.py still has the test hook from an interrupted run. Restore it: git checkout host/host.py")
-    with socket.socket() as s:
-        if s.connect_ex(("127.0.0.1", PORT)) == 0:
-            stop(f"port {PORT} is already in use.")
+    for port in (PORT, COOKIES_PORT):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                stop(f"port {port} is already in use.")
 
 
 def make_sample():
