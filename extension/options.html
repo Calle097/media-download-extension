@@ -25,6 +25,24 @@
     <p class="error" id="error" hidden></p>
   </section>
 
+  <section id="logins">
+    <h2>Logged-in sites</h2>
+    <p class="intro">For these sites, yt-dlp gets your Chrome cookies, so videos that need an account work too.</p>
+    <div class="pending" id="pending" hidden>
+      <p id="pending-text"></p>
+      <button id="pending-allow"></button>
+    </div>
+    <ul class="sites" id="sites"></ul>
+    <form class="buttons" id="add-site">
+      <input id="site" placeholder="youtube.com" aria-label="Site to add" autocomplete="off" spellcheck="false">
+      <button>Add</button>
+    </form>
+    <p class="error" id="site-error" hidden></p>
+    <p class="hint">Chrome asks before a site is added. The cookies reach yt-dlp in a file that's
+      deleted as soon as yt-dlp has read them. YouTube can ban accounts it sees used with yt-dlp,
+      so a second account is safer.</p>
+  </section>
+
   <section>
     <h2>Keyboard shortcuts</h2>
     <dl id="shortcuts"></dl>

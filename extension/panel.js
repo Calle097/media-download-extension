@@ -52,7 +52,7 @@ function update(li, download) {
 
 async function startFromThisTab(pickFolder) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  port.postMessage({ type: 'start', url: tab?.url, pickFolder });
+  port.postMessage({ type: 'start', url: tab?.url, pickFolder, tab: tab && { id: tab.id, incognito: tab.incognito } });
   if (pickFolder) window.close(); // the folder dialog takes over
 }
 
