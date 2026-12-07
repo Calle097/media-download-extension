@@ -483,21 +483,29 @@ def stop(proc):
         proc.wait(10)
 
 
-def partial_files(target, written, since):
+def partial_files(target, written, since, downloaded=()):
     """The files a stopped download leaves behind, by exact name. `written` holds the files
     yt-dlp reported writing; with a video+audio pair those are its two streams (X.f137.mp4,
     X.f251.webm), and the target is X.mkv. Found are those files and the target with a .part,
     .ytdl or fragment suffix, finished streams, and the merge's X.temp.mkv. Never the target
-    itself, and only files in the target's folder created since `since`."""
+    itself, and only files in the target's folder created since `since`.
+
+    Except for the files in `downloaded`, which yt-dlp was seen downloading in this run (not
+    just finding them there, finished): those and their partial forms go whatever their age.
+    A .part it resumed is older than the run, and Windows gives a file created within 15 s of
+    deleting one with the same name the old file's creation time (as on a quick retry)."""
     if not target or not is_local_path(target):
         return []
     target = Path(target)
     folder = os.path.normcase(target.parent)
-    streams = {Path(p).name for p in written if os.path.normcase(Path(p).parent) == folder} - {target.name}
+    in_folder = lambda paths: {Path(p).name for p in paths if os.path.normcase(Path(p).parent) == folder}
+    streams = in_folder(written) - {target.name}
     finished = streams | {f"{target.stem}.temp{target.suffix}"}
-    in_progress = re.compile("|".join(
-        re.escape(name) + r"(\.part(-Frag\d+)?(\.part)?|\.ytdl)" for name in streams | {target.name}
-    ))
+    partial_forms = lambda names, optional="": re.compile("|".join(
+        re.escape(name) + rf"(\.part(-Frag\d+)?(\.part)?|\.ytdl){optional}" for name in names
+    ) or "(?!)")  # (?!) matches nothing
+    in_progress = partial_forms(streams | {target.name})
+    this_run = partial_forms(in_folder(downloaded), optional="?")  # also the finished stream itself
     try:
         candidates = list(target.parent.iterdir())
     except OSError:
@@ -512,16 +520,17 @@ def partial_files(target, written, since):
             continue  # already gone
         # Creation time: a rename from .part keeps it, and yt-dlp's --mtime doesn't change it.
         created = getattr(info, "st_birthtime", info.st_ctime)
-        if stat.S_ISREG(info.st_mode) and created >= since - 2:
+        ours = f.name != target.name and this_run.fullmatch(f.name)
+        if stat.S_ISREG(info.st_mode) and (ours or created >= since - 2):
             found.append(f)
     return found
 
 
-def remove_partial_files(target, written, since):
+def remove_partial_files(target, written, since, downloaded=()):
     """Delete a stopped download's partial files; returns how many. A file can stay locked
     for a moment after its process has ended, so each is tried a few times."""
     removed = 0
-    for leftover in partial_files(target, written, since):
+    for leftover in partial_files(target, written, since, downloaded):
         for _ in range(5):
             try:
                 leftover.unlink()
@@ -539,8 +548,8 @@ def follow(channel, proc, log_path, marker, cookie_file=None):
     goes away, or the extension cancels (then yt-dlp is stopped and its partial files deleted).
     With a cookie file, it is deleted as soon as yt-dlp has read it, and this keeps following
     after the extension goes away, so the caller can delete it again when yt-dlp exits."""
-    state = {"file": None, "target": None, "written": set(), "error": None, "needs_login": False,
-             "last_progress": 0.0}
+    state = {"file": None, "target": None, "written": set(), "downloaded": set(), "error": None,
+             "needs_login": False, "last_progress": 0.0}
     started = time.time()
 
     def decoded(value):
@@ -563,6 +572,8 @@ def follow(channel, proc, log_path, marker, cookie_file=None):
             fields = value.split("|", 6)
             if len(fields) == 7 and (name := decoded(fields[6])):
                 state["written"].add(name)
+                if fields[0] == "downloading":  # not just "finished": already there from before
+                    state["downloaded"].add(name)
             progress = parse_progress(fields[:6])
             now = time.monotonic()
             if progress["status"] != "downloading" or now - state["last_progress"] >= PROGRESS_INTERVAL:
@@ -599,7 +610,7 @@ def follow(channel, proc, log_path, marker, cookie_file=None):
             if channel.cancel.is_set():
                 stop(proc)
                 read_new(final=True)  # it may have reported more files since the last read
-                removed = remove_partial_files(state["target"], state["written"], started)
+                removed = remove_partial_files(state["target"], state["written"], started, state["downloaded"])
                 log(f"cancelled yt-dlp pid={proc.pid}, removed {removed} partial file(s) ({log_path.name})")
                 channel.send({"type": "done", "ok": False, "cancelled": True, "error": "Cancelled."})
                 return
