@@ -19,9 +19,22 @@ toolbar click / right-click  →  extension (background.js)
 
 The download keeps going if you close Chrome. You just won't get the progress or the notification.
 
+## Requirements
+
+The extension does nothing on its own. It needs Windows, Chrome, and these programs on `PATH`:
+
+| Program | What it's for | Where to get it |
+| --- | --- | --- |
+| Python 3 | Runs the helper | [python.org](https://www.python.org/downloads/). Tick **Add python.exe to PATH** when installing. |
+| yt-dlp | Does the downloading | [`yt-dlp.exe` from the releases page](https://github.com/yt-dlp/yt-dlp/releases/latest). It must be the `.exe`: `.bat`/`.cmd` wrappers are refused (see [Security](#security)). Update it with `yt-dlp -U`. |
+| ffmpeg | Merges video and audio, converts formats | [yt-dlp's ffmpeg builds](https://github.com/yt-dlp/FFmpeg-Builds/releases/latest) (`win64-gpl`). Put its `bin` folder on `PATH`. |
+| deno (optional) | Needed for some YouTube formats | [deno.com](https://deno.com/) |
+
+If something is missing, the toolbar icon shows an amber **!**. Hover over it to see what's missing, or click it to open **Options**, where the **Setup** section lists every program. The **!** disappears once everything is found. You can press **Check again** in Options, and the check also runs each time Chrome starts.
+
 ## Setup
 
-You need Chrome, plus Python, yt-dlp and ffmpeg on `PATH`. yt-dlp uses ffmpeg to merge video and audio.
+Install the [requirements](#requirements) first.
 
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick the `extension` folder.
    The ID should be `jfgdgkkabcdeanjhomljlcnhclpifgbm`. It's fixed by the `key` in `manifest.json`.
@@ -39,7 +52,7 @@ You need Chrome, plus Python, yt-dlp and ffmpeg on `PATH`. yt-dlp uses ffmpeg to
   - **Download to…:** asks for a folder for just this download. The dialog opens in the folder you picked last time.
 
   Both work on a link (the link is downloaded) or a video or audio element (that file). Anywhere else on the page, they download the page.
-- **Options** (right-click the toolbar icon → Options): choose the default download folder, or go back to Downloads.
+- **Options** (right-click the toolbar icon → Options): shows the setup status, and lets you choose the default download folder or go back to Downloads.
 - **Keyboard shortcuts:** "Download this page" and "Download to…" exist but have no keys assigned. Set them at `chrome://extensions/shortcuts`.
 - **Badge:** shows `42%` for one download, or the number of downloads running. Hover for titles.
 - **Notification when done:** click it to show the file in Explorer. If the download failed, clicking it opens the log.
@@ -51,9 +64,29 @@ Defaults the helper adds: `--no-playlist`, so a watch URL with `&list=` gets onl
 | What | Where |
 | --- | --- |
 | Downloads | The folder from Options (default: your Downloads folder), or the one picked with **Download to…**. Passed to yt-dlp as `-P`, so it beats a `-P` in your yt-dlp config. An absolute `-o` there still wins. |
-| yt-dlp settings | yt-dlp's own config file, e.g. `%APPDATA%\yt-dlp\config.txt` (format, filename template, …) |
+| yt-dlp settings | Only `%APPDATA%\yt-dlp\config.txt` (format, filename template, …). yt-dlp's other config locations are ignored on purpose; see [Security](#security). |
 | One log per download | `%LOCALAPPDATA%\yt-dlp-bridge\logs\` (newest 100 kept) |
 | Helper's own log | `%LOCALAPPDATA%\yt-dlp-bridge\host.log` |
+
+## Security
+
+The helper runs programs on your PC for a browser, so it's built to keep websites from steering it:
+
+- **Only this extension can talk to the helper.** `allowed_origins` names its fixed ID. Web pages can't reach the extension at all; they can only decide what a link points to.
+- **A URL can never become a command.**
+  - It must be an `http(s)` URL.
+  - It reaches yt-dlp on its input (`--batch-file -`), never on a command line.
+  - Only `yt-dlp.exe` is run, never a `.bat`/`.cmd`. Windows runs those through `cmd.exe`, which would treat `&` or `|` in a URL as a command.
+- **Nothing in a download folder is trusted.**
+  - yt-dlp is started with `--ignore-config`, so a `yt-dlp.conf` that a website dropped into Downloads is not loaded.
+  - yt-dlp runs from the helper's own folder, with ffmpeg and deno passed by full path. A stray `ffmpeg.exe` or `deno.exe` in a download folder is never run.
+- **A website can't fake the helper's messages.** The helper only trusts lines from yt-dlp that carry a random marker it generates for each download. **Show in folder** only opens files on local drives, never `\\server` paths.
+- **Keep it updated.** yt-dlp and ffmpeg process content straight from websites, so run `yt-dlp -U` and update ffmpeg now and then.
+- **Lock down your `PATH`.** Folders on it should be writable only by you and administrators. Anyone who can write to a `PATH` folder can swap in their own `yt-dlp.exe` or `ffmpeg.exe`.
+
+Known limits:
+- A playlist or channel URL downloads every item, and there's no cancel button yet. To stop one, end `yt-dlp.exe` in Task Manager.
+- Logs keep the full URL of every download in `%LOCALAPPDATA%\yt-dlp-bridge`.
 
 ## Troubleshooting
 

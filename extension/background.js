@@ -9,6 +9,7 @@ importScripts('helper.js');
 
 const MENU = { parent: 'ytdlp', download: 'ytdlp-download', downloadTo: 'ytdlp-download-to' };
 const active = new Map(); // key -> { url, title, percent, logId, done }
+let setupProblems = []; // from runSetupCheck(); shown as "!" on the icon while nothing is downloading
 
 chrome.runtime.onInstalled.addListener(() => {
   const contexts = ['page', 'link', 'video', 'audio'];
@@ -17,9 +18,31 @@ chrome.runtime.onInstalled.addListener(() => {
     chrome.contextMenus.create({ id: MENU.download, parentId: MENU.parent, title: 'Download', contexts });
     chrome.contextMenus.create({ id: MENU.downloadTo, parentId: MENU.parent, title: 'Download to…', contexts });
   });
+  runSetupCheck();
 });
 
-chrome.action.onClicked.addListener(tab => startDownload(tab.url));
+chrome.runtime.onStartup.addListener(() => runSetupCheck());
+
+chrome.storage.session.get('setup').then(({ setup }) => {
+  setupProblems = setup?.problems ?? [];
+  render();
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes.setup) {
+    setupProblems = changes.setup.newValue?.problems ?? [];
+    render();
+  }
+});
+
+chrome.action.onClicked.addListener(onToolbarClick);
+
+// While setup is broken, the button opens Options (which shows what's missing) instead.
+async function onToolbarClick(tab) {
+  const { setup } = await chrome.storage.session.get('setup');
+  if (setup?.problems?.length) chrome.runtime.openOptionsPage();
+  else startDownload(tab.url);
+}
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === 'download-to') startDownload(tab?.url, { pickFolder: true });
@@ -130,12 +153,20 @@ function finish(key, job, result) {
         ...(job.logId && { contextMessage: 'Click to open the log' }) },
       { logId: job.logId },
     );
+    runSetupCheck(); // a missing tool shows up on the icon
   }
 }
 
 // Badge: progress of a single download, or the number of downloads running.
+// With nothing running, an amber "!" if the setup check found a problem.
 function render() {
   const jobs = [...active.values()];
+  if (!jobs.length && setupProblems.length) {
+    chrome.action.setBadgeBackgroundColor({ color: '#e37400' });
+    chrome.action.setBadgeText({ text: '!' });
+    chrome.action.setTitle({ title: `yt-dlp setup problem:\n${setupProblems.join('\n')}\nClick for details.` });
+    return;
+  }
   const pct = job => (job.percent == null ? '…' : `${Math.floor(job.percent)}%`);
   const text = jobs.length === 1 ? pct(jobs[0]) : jobs.length > 1 ? String(jobs.length) : '';
   chrome.action.setBadgeBackgroundColor({ color: '#1a73e8' });

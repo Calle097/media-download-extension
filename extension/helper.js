@@ -22,6 +22,26 @@ function callHelper(request) {
 
 function explainHelperError(error = '') {
   if (/not found/i.test(error)) return 'The yt-dlp helper is not installed. Run host\\install.ps1.';
-  if (/exited/i.test(error)) return 'The helper stopped unexpectedly. See %LOCALAPPDATA%\\yt-dlp-bridge\\host.log.';
+  if (/exited/i.test(error)) {
+    return 'The helper could not start or stopped unexpectedly. Check that Python is installed and on PATH; '
+      + 'details may be in %LOCALAPPDATA%\\yt-dlp-bridge\\host.log.';
+  }
   return error || 'Lost the connection to the yt-dlp helper.';
+}
+
+// Asks the helper which tools it can find. The result goes to storage.session, where the
+// background script (toolbar badge) and the options page pick it up.
+async function runSetupCheck() {
+  let setup;
+  try {
+    const tools = await callHelper({ type: 'check' });
+    const problems = [];
+    if (!tools.ytdlp) problems.push(tools.ytdlp_problem || 'yt-dlp.exe was not found on PATH.');
+    if (!tools.ffmpeg) problems.push('ffmpeg.exe was not found on PATH. It is needed to merge video and audio.');
+    setup = { problems, tools };
+  } catch (e) {
+    setup = { problems: [e.message], tools: null };
+  }
+  await chrome.storage.session.set({ setup });
+  return setup;
 }
