@@ -1,5 +1,5 @@
 // Options: setup status, the default download folder (picked with the helper's folder
-// dialog) and shortcuts.
+// dialog), logged-in sites and shortcuts.
 
 const $ = id => document.getElementById(id);
 // Chrome names the toolbar-button shortcut itself; the other one uses its manifest description.
@@ -69,5 +69,96 @@ $('reset').addEventListener('click', async () => {
 
 $('edit-shortcuts').addEventListener('click', () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }));
 
+// Logged-in sites. Each one is a Chrome permission (loginSites() in helper.js), so Chrome asks
+// you before one is added, and removing one takes the permission back.
+async function renderSites() {
+  const sites = await loginSites();
+  if (!sites.length) {
+    const none = element('li', 'None yet.');
+    none.className = 'muted';
+    $('sites').replaceChildren(none);
+    return;
+  }
+  $('sites').replaceChildren(...sites.map(site => {
+    const remove = element('button', 'Remove');
+    remove.className = 'link';
+    remove.addEventListener('click', () => removeSite(site));
+    const li = element('li', '');
+    li.append(element('span', site), remove);
+    return li;
+  }));
+}
+
+// Call it straight from a click, before any await: Chrome only asks during one.
+// Resolves to false if you say no.
+function allowSite(site) {
+  return chrome.permissions.request({ permissions: ['cookies'], origins: [loginOrigin(site)] });
+}
+
+async function removeSite(site) {
+  const others = (await loginSites()).filter(s => s !== site);
+  await chrome.permissions.remove({ origins: [loginOrigin(site)], ...(!others.length && { permissions: ['cookies'] }) });
+}
+
+// "youtube.com", "www.youtube.com" or a whole address -> "youtube.com"; null if it's none of those.
+function parseSite(text) {
+  const input = text.trim();
+  if (!input) return null;
+  try {
+    return siteOf(new URL(input.includes('://') ? input : `https://${input}`).hostname);
+  } catch {
+    return null;
+  }
+}
+
+function showSiteError(message) {
+  $('site-error').textContent = message;
+  $('site-error').hidden = !message;
+}
+
+$('add-site').addEventListener('submit', async event => {
+  event.preventDefault();
+  showSiteError('');
+  const site = parseSite($('site').value);
+  if (!site) {
+    showSiteError('Type a site\'s address, like youtube.com.');
+    return;
+  }
+  try {
+    if (await allowSite(site)) $('site').value = '';
+  } catch (e) {
+    showSiteError(e.message);
+  }
+});
+
+// Opened from a "Download failed" notification's button: offer that site, then try again.
+async function showPendingLogin() {
+  if (location.hash !== '#login') return;
+  const { pendingLogin } = await chrome.storage.session.get('pendingLogin');
+  if (!pendingLogin) return;
+  const site = siteOf(new URL(pendingLogin.url).hostname);
+  $('pending-text').textContent = `“${pendingLogin.title}” needs an account on ${site}.`;
+  $('pending-allow').textContent = `Use my Chrome login for ${site} and try again`;
+  $('pending').hidden = false;
+  $('pending-allow').addEventListener('click', async () => {
+    showSiteError('');
+    try {
+      if (!(await allowSite(site))) return;
+      await chrome.runtime.sendMessage({ type: 'retry-with-login' });
+    } catch (e) {
+      showSiteError(e.message);
+      return;
+    }
+    $('pending-text').textContent = `Downloading “${pendingLogin.title}” again, with your login for ${site}.`;
+    $('pending-allow').hidden = true;
+  });
+  $('logins').scrollIntoView();
+}
+
+chrome.permissions.onAdded.addListener(renderSites);
+chrome.permissions.onRemoved.addListener(renderSites);
+
 render();
+renderSites();
+showPendingLogin();
 checkSetup();

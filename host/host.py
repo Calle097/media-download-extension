@@ -6,17 +6,21 @@ many bytes of UTF-8 JSON. stdout carries only those messages, so nothing here ma
 print(); diagnostics go to host.log.
 
 Requests from the extension (one per helper process):
-  {"type": "download", "url": ..., "folder": ...}
-      folder is optional (default: the Downloads folder). The helper answers with
+  {"type": "download", "url": ..., "folder": ..., "cookies": [...]}
+      folder is optional (default: the Downloads folder). cookies is optional: the site's
+      Chrome cookies, {"domain", "path", "secure", "httpOnly", "expires", "name", "value"}
+      each, sent only for sites listed under "Logged-in sites" in Options. The helper answers
       {"type": "started", "id", "log", "folder"}
       {"type": "title", "title"}
       {"type": "progress", "status", "percent", "downloaded", "total", "speed", "eta"}  (repeated)
-      {"type": "done", "ok": true, "file"} or {"type": "done", "ok": false, "error"}
-    and exits. While it runs, the extension may send {"type": "cancel"} on the same port:
-    yt-dlp and everything it started are stopped, its partial files are deleted, and the
-    answer is {"type": "done", "ok": false, "cancelled": true, "error": "Cancelled."}.
-    If the extension goes away instead (Chrome closed, extension reloaded), the helper
-    exits early and yt-dlp keeps running; its log is still written.
+      {"type": "done", "ok": true, "file"} or {"type": "done", "ok": false, "error", "needs_login"}
+    and exits. needs_login is true when yt-dlp said the video needs an account. While it
+    runs, the extension may send {"type": "cancel"} on the same port: yt-dlp and everything
+    it started are stopped, its partial files are deleted, and the answer is
+    {"type": "done", "ok": false, "cancelled": true, "error": "Cancelled."}.
+    If the extension goes away instead (Chrome closed, extension reloaded), yt-dlp keeps
+    running and its log is still written. The helper exits early, unless it gave yt-dlp
+    cookies: then it stays until yt-dlp exits, to delete the cookie file.
   {"type": "check"}                   which tools were found (for the setup indicator)
   {"type": "pick_folder", "initial": ..., "title": ...}
       shows a folder dialog; answers {"ok": true, "folder": path, or null if cancelled}
@@ -52,12 +56,14 @@ os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
 
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "yt-dlp-bridge"
 LOG_DIR = DATA_DIR / "logs"
+COOKIE_DIR = DATA_DIR / "cookies"
 HOST_LOG = DATA_DIR / "host.log"
 USER_CONFIG = Path(os.environ.get("APPDATA") or Path.home()) / "yt-dlp" / "config.txt"
 KEEP_LOGS = 100
 PROGRESS_INTERVAL = 0.3  # seconds between progress messages to the extension
-MAX_MESSAGE = 1024 * 1024  # requests are tiny; refuse anything bigger
+MAX_MESSAGE = 1024 * 1024  # requests are small (a site's cookies: tens of KB); refuse anything bigger
 MAX_TEXT = 500  # longest title or error passed on to the extension
+MAX_COOKIES = 1000
 
 # One progress line: numbers yt-dlp doesn't know come out as "NA". The last field is the file
 # being written, as JSON; a Windows file name can't contain "|".
@@ -67,6 +73,19 @@ PROGRESS_FIELDS = (
 )
 LOG_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 LOCAL_DRIVE = re.compile(r"[A-Za-z]:")
+COOKIE_DOMAIN = re.compile(r"\.?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
+# "Needs an account" errors, on any site. Most extractors use yt-dlp's standard login error, which
+# ends in a hint for the command line: "Use --cookies-from-browser or --cookies for the
+# authentication. See ..." (or "Use --username and --password, ..."). That hint is cut off; the
+# notification offers your Chrome login instead.
+LOGIN_HINT = re.compile(r"\s*Use --(?:cookies|username)")
+# Others pass the site's own words through, without the hint: YouTube's "This video is available to
+# this channel's members on level: ...", say. A login may help there too, if your account has access.
+ACCOUNT_WORDS = re.compile(
+    r"\b(?:sign(?:ed)? ?in|log(?:ged)? ?in|login|members?|members-only|subscribers?|subscription"
+    r"|premium|patrons?|private|registered users)\b",
+    re.IGNORECASE,
+)
 FOLDERID_DOWNLOADS = uuid.UUID("374DE290-123F-4565-9164-39C4925E467B")
 
 
@@ -108,6 +127,8 @@ class Channel:
             raise BadRequest(str(e)) from None
 
     def send(self, message):
+        if self.closed.is_set():
+            return  # Chrome is gone
         try:
             data = json.dumps(message, allow_nan=False).encode("utf-8")
         except ValueError as e:
@@ -208,6 +229,96 @@ def new_log():
     return log_id, LOG_DIR / f"{log_id}.log"
 
 
+def plain_text(value, limit):
+    """A string of at most `limit` characters, with no tab, line break or other control character."""
+    return isinstance(value, str) and len(value) <= limit and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+
+def cookie_lines(cookies):
+    """cookies.txt lines for the cookies the extension read from Chrome. A cookie that doesn't fit
+    the format is left out: a tab or line break in it would start a new field or a new cookie."""
+    lines = []
+    for cookie in cookies[:MAX_COOKIES]:
+        if not isinstance(cookie, dict):
+            continue
+        domain, path, name, value = (cookie.get(k) for k in ("domain", "path", "name", "value"))
+        expires = cookie.get("expires")
+        if not (isinstance(domain, str) and len(domain) <= 255 and COOKIE_DOMAIN.fullmatch(domain)):
+            continue
+        if not (plain_text(path, 1024) and path.startswith("/") and plain_text(name, 4096) and plain_text(value, 8192)):
+            continue
+        if expires is None:
+            expires = 0  # a session cookie
+        elif isinstance(expires, (int, float)) and not isinstance(expires, bool) and math.isfinite(expires) and expires > 0:
+            expires = int(expires)
+        else:
+            continue
+        flag = lambda yes: "TRUE" if yes else "FALSE"
+        lines.append("\t".join([
+            ("#HttpOnly_" if cookie.get("httpOnly") is True else "") + domain,
+            flag(domain.startswith(".")),  # a leading dot means subdomains get it too
+            path, flag(cookie.get("secure") is True), str(expires), name, value,
+        ]) + "\n")
+    return lines
+
+
+class CookieFile:
+    """One download's cookies, as a cookies.txt in the helper's own folder, for yt-dlp to read.
+
+    yt-dlp reads it on its first request, then keeps the cookies in memory, so it is deleted as
+    soon as yt-dlp has found the video (remove()). yt-dlp writes its cookies back to the same
+    file when it exits, so it is deleted again then. Until the first remove() the helper holds
+    the file open: another helper's sweep_cookie_files() can't delete it then, while yt-dlp
+    can still read it."""
+
+    def __init__(self, lines):
+        COOKIE_DIR.mkdir(parents=True, exist_ok=True)
+        self.path = COOKIE_DIR / f"{secrets.token_hex(8)}.txt"
+        self._held = self.path.open("x", encoding="utf-8", newline="\n")
+        self._held.write("# Netscape HTTP Cookie File\n" + "".join(lines))
+        self._held.flush()
+
+    def remove(self):
+        """Delete the file. True if it's gone. Something else (an antivirus scan, say) may have
+        it open for a moment, so it's tried a few times; sweep_cookie_files() gets any leftover."""
+        if self._held:
+            self._held.close()
+            self._held = None
+        for _ in range(5):
+            try:
+                self.path.unlink()
+                return True
+            except FileNotFoundError:
+                return True
+            except OSError:
+                time.sleep(0.2)
+        return False
+
+    def remove_if_written_back(self):
+        """Once removed, delete the file again if yt-dlp has written it back (it does as it exits).
+        One try, no waiting: while yt-dlp is still writing, it has the file open and this fails."""
+        if self._held is None:
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
+
+
+def sweep_cookie_files():
+    """Delete cookie files left behind by a helper that didn't get to it: a power cut, a crash,
+    a killed process. A file still in use is held open by its helper, so it can't be deleted."""
+    try:
+        leftovers = list(COOKIE_DIR.iterdir())
+    except OSError:
+        return  # no folder yet
+    for leftover in leftovers:
+        try:
+            leftover.unlink()
+            log(f"deleted a leftover cookie file: {leftover.name}")
+        except OSError:
+            pass
+
+
 def number(text):
     try:
         value = float(text)
@@ -231,7 +342,7 @@ def parse_progress(fields):
     }
 
 
-def build_command(ytdlp, folder, marker):
+def build_command(ytdlp, folder, marker, cookie_file=None):
     cmd = [str(ytdlp), "--ignore-config"]  # no yt-dlp.conf from the download or working folder
     if USER_CONFIG.is_file():
         cmd += ["--config-locations", str(USER_CONFIG)]
@@ -241,6 +352,10 @@ def build_command(ytdlp, folder, marker):
         cmd += ["--ffmpeg-location", str(ffmpeg)]
     if deno:
         cmd += ["--js-runtimes", f"deno:{deno}"]
+    if cookie_file:
+        # Only the file's path: the command line is written to the download's log. pre_process
+        # comes once yt-dlp has found the video, so it has read the file by then.
+        cmd += ["--cookies", str(cookie_file), "--print", f"pre_process:{marker}cookies-read"]
     return cmd + [
         "--newline",
         "--encoding", "utf-8",  # the log is read back as UTF-8 (ERROR: lines, file names)
@@ -254,7 +369,7 @@ def build_command(ytdlp, folder, marker):
     ]
 
 
-def download(channel, url, folder):
+def download(channel, url, folder, cookies):
     ytdlp, problem = find_ytdlp()
     if problem:
         channel.send({"type": "done", "ok": False, "error": problem})
@@ -271,32 +386,41 @@ def download(channel, url, folder):
 
     log_id, log_path = new_log()  # also creates DATA_DIR, yt-dlp's working folder
     marker = f"@@{secrets.token_hex(8)} "  # unguessable, so remote text can't fake our lines
-    cmd = build_command(ytdlp, folder, marker)
-    # yt-dlp gets its own hidden console, which ffmpeg and deno inherit, so no window flashes.
-    startup = subprocess.STARTUPINFO()
-    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup.wShowWindow = subprocess.SW_HIDE
-    with log_path.open("wb") as out:
-        out.write(f"[bridge] url: {url}\n[bridge] folder: {folder}\n".encode("utf-8"))
-        out.write(f"[bridge] command: {subprocess.list2cmdline(cmd)}\n".encode("utf-8"))
-        out.flush()
-        proc = subprocess.Popen(
-            cmd,
-            cwd=DATA_DIR,  # private folder: nothing to pick up from a download folder
-            stdin=subprocess.PIPE,
-            stdout=out,
-            stderr=subprocess.STDOUT,
-            creationflags=subprocess.CREATE_NEW_CONSOLE,
-            startupinfo=startup,
-        )
+    lines = cookie_lines(cookies) if cookies else []
+    cookie_file = CookieFile(lines) if lines else None
     try:
-        proc.stdin.write(url.encode("ascii") + b"\n")
-        proc.stdin.close()
-    except OSError:
-        pass  # yt-dlp already exited; follow() reports it
-    log(f"started yt-dlp pid={proc.pid} log={log_path.name} url={url}")
-    channel.send({"type": "started", "id": log_id, "log": str(log_path), "folder": str(folder)})
-    follow(channel, proc, log_path, marker)
+        cmd = build_command(ytdlp, folder, marker, cookie_file and cookie_file.path)
+        # yt-dlp gets its own hidden console, which ffmpeg and deno inherit, so no window flashes.
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+        with log_path.open("wb") as out:
+            out.write(f"[bridge] url: {url}\n[bridge] folder: {folder}\n".encode("utf-8"))
+            if cookies is not None:
+                when = "; their file is deleted as soon as yt-dlp has read them" if lines else ""
+                out.write(f"[bridge] cookies: {len(lines)} from Chrome{when}\n".encode("utf-8"))
+            out.write(f"[bridge] command: {subprocess.list2cmdline(cmd)}\n".encode("utf-8"))
+            out.flush()
+            proc = subprocess.Popen(
+                cmd,
+                cwd=DATA_DIR,  # private folder: nothing to pick up from a download folder
+                stdin=subprocess.PIPE,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                creationflags=subprocess.CREATE_NEW_CONSOLE,
+                startupinfo=startup,
+            )
+        try:
+            proc.stdin.write(url.encode("ascii") + b"\n")
+            proc.stdin.close()
+        except OSError:
+            pass  # yt-dlp already exited; follow() reports it
+        log(f"started yt-dlp pid={proc.pid} log={log_path.name} url={url}" + (f" cookies={len(lines)}" if cookie_file else ""))
+        channel.send({"type": "started", "id": log_id, "log": str(log_path), "folder": str(folder)})
+        follow(channel, proc, log_path, marker, cookie_file)
+    finally:
+        if cookie_file and not cookie_file.remove():
+            log(f"couldn't delete cookie file {cookie_file.path.name}; the next helper will")
 
 
 class PROCESSENTRY32W(ctypes.Structure):
@@ -410,10 +534,13 @@ def remove_partial_files(target, written, since):
     return removed
 
 
-def follow(channel, proc, log_path, marker):
+def follow(channel, proc, log_path, marker, cookie_file=None):
     """Pass yt-dlp's progress from its log to the extension until yt-dlp exits, the extension
-    goes away, or the extension cancels (then yt-dlp is stopped and its partial files deleted)."""
-    state = {"file": None, "target": None, "written": set(), "error": None, "last_progress": 0.0}
+    goes away, or the extension cancels (then yt-dlp is stopped and its partial files deleted).
+    With a cookie file, it is deleted as soon as yt-dlp has read it, and this keeps following
+    after the extension goes away, so the caller can delete it again when yt-dlp exits."""
+    state = {"file": None, "target": None, "written": set(), "error": None, "needs_login": False,
+             "last_progress": 0.0}
     started = time.time()
 
     def decoded(value):
@@ -426,7 +553,10 @@ def follow(channel, proc, log_path, marker):
     def handle(line):
         if not line.startswith(marker):
             if line.startswith("ERROR:"):
-                state["error"] = clip(line[len("ERROR:"):].strip())
+                error = line[len("ERROR:"):].strip()
+                hint = LOGIN_HINT.search(error)  # the extension says what to do instead
+                state["needs_login"] = hint is not None or ACCOUNT_WORDS.search(error) is not None
+                state["error"] = clip(error[:hint.start()] if hint else error)
             return
         kind, _, value = line[len(marker):].partition(" ")
         if kind == "progress":
@@ -446,6 +576,8 @@ def follow(channel, proc, log_path, marker):
             state["target"] = decoded(value)
         elif kind == "file":
             state["file"] = decoded(value)
+        elif kind == "cookies-read" and cookie_file:
+            cookie_file.remove()
 
     pending = ""
     with log_path.open("r", encoding="utf-8", errors="replace", newline="") as f:
@@ -463,7 +595,7 @@ def follow(channel, proc, log_path, marker):
                     handle(line.rstrip("\r"))
             return chunk
 
-        while not channel.closed.is_set():
+        while cookie_file or not channel.closed.is_set():
             if channel.cancel.is_set():
                 stop(proc)
                 read_new(final=True)  # it may have reported more files since the last read
@@ -473,12 +605,14 @@ def follow(channel, proc, log_path, marker):
                 return
             exited = proc.poll() is not None  # checked before reading, so its last output is read
             chunk = read_new(final=exited)
+            if cookie_file:
+                cookie_file.remove_if_written_back()  # before yt-dlp.exe has finished exiting
             if exited:
                 break
             if not chunk:
                 time.sleep(0.2)
 
-    if channel.closed.is_set():
+    if proc.returncode is None:  # the extension went away
         log(f"extension disconnected; yt-dlp pid={proc.pid} keeps running ({log_path.name})")
         return
     code = proc.returncode
@@ -487,7 +621,7 @@ def follow(channel, proc, log_path, marker):
         channel.send({"type": "done", "ok": True, "file": state["file"]})
     else:
         error = state["error"] or f"yt-dlp exited with code {code}."
-        channel.send({"type": "done", "ok": False, "error": error})
+        channel.send({"type": "done", "ok": False, "error": error, "needs_login": state["needs_login"]})
 
 
 def check(channel):
@@ -555,6 +689,7 @@ def show_file(channel, path):
 def main():
     channel = Channel()
     try:
+        sweep_cookie_files()
         try:
             request = channel.read()
         except BadRequest as e:
@@ -568,12 +703,15 @@ def main():
             return
         kind = request.get("type")
         if kind == "download":
-            url = request.get("url")
+            url, cookies = request.get("url"), request.get("cookies")
             if not valid_url(url):
                 channel.send({"type": "done", "ok": False, "error": f"Not an http(s) URL: {str(url)[:200]}"})
                 return
+            if cookies is not None and not isinstance(cookies, list):
+                channel.send({"type": "done", "ok": False, "error": "Bad request."})
+                return
             channel.listen()
-            download(channel, url, request.get("folder"))
+            download(channel, url, request.get("folder"), cookies)
         elif kind == "check":
             check(channel)
         elif kind == "pick_folder":
