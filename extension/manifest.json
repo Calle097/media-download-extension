@@ -12,7 +12,7 @@
     "storage"
   ],
   "optional_permissions": ["cookies"],
-  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "optional_host_permissions": ["*://*/*"],
   "background": {
     "service_worker": "background.js"
   },
