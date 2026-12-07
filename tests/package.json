@@ -1,0 +1,8 @@
+{
+  "name": "media-download-extension-tests",
+  "private": true,
+  "description": "Tests for the Media Download extension; see README.md in this folder.",
+  "devDependencies": {
+    "puppeteer-core": "26.0.0"
+  }
+}
