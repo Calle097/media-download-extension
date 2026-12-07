@@ -16,26 +16,6 @@ Plans for [Media Download Extension](https://github.com/Calle097/media-download-
 - Should the window also pick the folder, and so replace **Download to…**?
 - Should it remember the last choice for each site?
 
-## Logged-in downloads (cookies)
-
-**What:** videos that need an account (age-restricted, members-only, private) fail today, because yt-dlp gets no login.
-
-**Why yt-dlp can't do it alone:** since Chrome 127, Chrome on Windows encrypts cookies so that only Chrome can decrypt them. `--cookies-from-browser chrome` fails.
-
-**How it could work:** the extension runs inside Chrome, so the `chrome.cookies` API gives it the cookies already decrypted.
-- Options gets a list of sites where yt-dlp may use your login. Adding a site asks Chrome for permission for that site only, so the extension never holds access to every site.
-- For a site on the list, each download sends that site's cookies to the helper along with the URL. They're read fresh every time, so they never go stale like an exported `cookies.txt`.
-- The helper writes them to a temporary file in its own folder, never the download folder, and passes `--cookies`. It deletes the file when yt-dlp exits, and removes leftovers when it starts, in case it crashed.
-- They don't go on yt-dlp's command line: `host.py` writes the whole command line into each download's log, and security software often records command lines too.
-
-**Risks:**
-- While a download runs, that site's login cookies are in a plain file, which is what Chrome's encryption is there to prevent.
-- yt-dlp's documentation warns that YouTube can ban accounts used with yt-dlp. A throwaway account is safer.
-
-**Open questions:**
-- Should cookies be used for every site by default, or only for sites you add?
-- Should a failed download's notification offer **Try again with my login**?
-
 ## Whole playlists
 
 **What:** `--no-playlist` is always passed, so a watch URL with `&list=` only gets the one video.
@@ -58,3 +38,7 @@ Plans for [Media Download Extension](https://github.com/Calle097/media-download-
 - **Subtitles:** an Options switch to save them as files or embed them in the video (`--write-subs`, `--embed-subs`).
 - **Recent downloads in the panel:** finished downloads stay listed for a while, with **Show in folder**.
 - **Edge:** it's built on Chromium, so the extension loads as is. `install.ps1` would also need to write Edge's native-messaging registry key.
+
+## Done
+
+- **Logged-in sites** (0.5.0): for sites you add in Options, yt-dlp gets your Chrome cookies, read through Chrome itself since `--cookies-from-browser chrome` can't decrypt them. A "needs an account" failure offers the site on its notification. See the README's Use and Security sections.
