@@ -15,30 +15,52 @@ def running(pid):
     return str(pid) in out
 
 
-# partial_files() on realistic names
+# partial_files(): only the exact files yt-dlp reported writing (plus their partial forms)
 spec = importlib.util.spec_from_file_location("host", HOST_PY)
 host = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
+
+
+def leftovers_of(target, written, since):
+    return {f.name for f in host.partial_files(str(target), [str(w) for w in written], since)}
+
+
 names = folder("names")
-stem = "Sample video [abc123]"
-existed = names / f"{stem}.f140.m4a.part"
+x = "Sample video [abc123]"
+existed = names / f"{x}.f137.mp4.ytdl"
 existed.write_bytes(b"x")  # created before the download "started"
 time.sleep(3)
 since = time.time()
+target = names / f"{x}.mkv"
+written = [names / f"{x}.f137.mp4", names / f"{x}.f251.webm", names / f"{x}.fdash-video=400.mp4",
+           Path(r"C:\elsewhere") / f"{x}.f999.mp4"]  # the last one was written in another folder
 leftovers = [
-    f"{stem}.webm.part", f"{stem}.f251.webm", f"{stem}.f395.mp4.part", f"{stem}.f395.mp4.part-Frag3",
-    f"{stem}.f395.mp4.part-Frag3.part", f"{stem}.f395.mp4.ytdl", f"{stem}.temp.webm", f"{stem}.f399-1.mp4",
-    f"{stem}.fdash-video=400.mp4.part", f"{stem}.fhls-2.5M.mp4",
+    f"{x}.f137.mp4", f"{x}.f251.webm.part", f"{x}.f251.webm.part-Frag3", f"{x}.f251.webm.part-Frag3.part",
+    f"{x}.f251.webm.ytdl", f"{x}.fdash-video=400.mp4.part", f"{x}.temp.mkv", f"{x}.mkv.part",
 ]
-keep = [f"{stem}.webm", "Other video [xyz].webm.part", f"{stem} (2).webm.part", f"{stem}.webm.part.txt", "notes.txt"]
+keep = [
+    f"{x}.mkv",  # the finished target
+    f"{x}.f140.m4a.part",  # a stream yt-dlp never reported
+    f"{x}.f999.mp4",  # same name as a stream written elsewhere
+    "Other video [xyz].mkv.part", f"{x} (2).mkv.part", f"{x}.mkv.part.txt", "notes.txt",
+]
 for name in leftovers + keep:
     (names / name).write_bytes(b"x")
-os.utime(names / f"{stem}.f251.webm", (since - 86400, since - 86400))  # an old modification time, as with --mtime
-found = {f.name for f in host.partial_files(str(names / f"{stem}.webm"), since)}
+os.utime(names / f"{x}.f137.mp4", (since - 86400, since - 86400))  # an old modification time, as with --mtime
+found = leftovers_of(target, written, since)
 check("partial_files finds every leftover", set(leftovers) <= found, sorted(set(leftovers) - found))
 wrong = found & set(keep + [existed.name])
-check("partial_files spares the finished file, other downloads and older files", not wrong, sorted(wrong))
-check("partial_files refuses a network target", host.partial_files(r"\\server\share\x.webm", 0) == [])
+check("partial_files spares the target, unreported files, other folders' names and older files", not wrong, sorted(wrong))
+check("partial_files refuses a network target", host.partial_files(r"\\server\share\x.webm", [], 0) == [])
+
+# With a title-only template, "Interview" and "Interview.final" share a prefix: still no overlap
+titles = folder("titles")
+since = time.time()
+others = ["Interview.final.mp4", "Interview.final.mp4.part", "Interview.final.f137.mp4", "Interview.final.temp.mp4"]
+for name in others:
+    (titles / name).write_bytes(b"x")
+found = leftovers_of(titles / "Interview.mp4", [titles / "Interview.f137.mp4", titles / "Interview.f140.m4a"], since)
+check("cancelling 'Interview' never touches 'Interview.final' files", not found, sorted(found))
 
 # Cancel a running download
 target_folder = folder("cancel")
