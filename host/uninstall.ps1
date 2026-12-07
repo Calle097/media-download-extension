@@ -1,4 +1,5 @@
 # Unregisters the yt-dlp helper from Chrome. Logs in %LOCALAPPDATA%\yt-dlp-bridge are left alone.
+$ErrorActionPreference = 'Stop'
 $key = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\local.ytdlp_bridge'
 
 if (Test-Path $key) {

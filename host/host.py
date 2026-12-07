@@ -20,15 +20,7 @@ Requests from the extension (one per helper process):
   {"type": "open_log", "id": ...}     opens that download's log; answers {"ok": ...}
   {"type": "show_file", "path": ...}  selects the file in Explorer; answers {"ok": ...}
 
-Safety rules (README, "Security"):
-  - Only yt-dlp.exe is run, never a .bat/.cmd: cmd.exe would read & | ^ % in arguments as syntax.
-  - The URL reaches yt-dlp on stdin (--batch-file -), never on a command line.
-  - yt-dlp ignores config files it would otherwise find next to downloads or in its
-    working folder (--ignore-config); only %APPDATA%\\yt-dlp\\config.txt is loaded.
-  - yt-dlp runs in this helper's private data folder, and gets ffmpeg and deno by full
-    path, so programs sitting in a download folder are never picked up.
-  - Lines read back from yt-dlp carry a random per-download marker and JSON-encoded
-    values, so text from a website (a title, say) can't imitate them.
+Why yt-dlp is started the way it is: README, "Security".
 """
 
 import ctypes
@@ -69,8 +61,6 @@ PROGRESS_FIELDS = (
 LOG_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 LOCAL_DRIVE = re.compile(r"[A-Za-z]:")
 FOLDERID_DOWNLOADS = uuid.UUID("374DE290-123F-4565-9164-39C4925E467B")
-CREATE_NEW_CONSOLE = 0x00000010
-SW_HIDE = 0
 
 
 def log(message):
@@ -218,13 +208,13 @@ def number(text):
 
 
 def parse_progress(fields):
-    status, done, total, estimate, speed, eta = (fields.split("|") + ["NA"] * 6)[:6]
-    done, total = number(done), number(total) or number(estimate)
-    percent = round(done / total * 100, 1) if done is not None and total else None
+    status, downloaded, total, estimate, speed, eta = (fields.split("|") + ["NA"] * 6)[:6]
+    downloaded, total = number(downloaded), number(total) or number(estimate)
+    percent = round(downloaded / total * 100, 1) if downloaded is not None and total else None
     return {
         "status": status[:20],
         "percent": 100.0 if status == "finished" else percent,
-        "downloaded": done,
+        "downloaded": downloaded,
         "total": total,
         "speed": number(speed),
         "eta": number(eta),
@@ -243,7 +233,7 @@ def build_command(ytdlp, folder, marker):
         cmd += ["--js-runtimes", f"deno:{deno}"]
     return cmd + [
         "--newline",
-        "--encoding", "utf-8",  # otherwise non-Latin titles are dropped from the output
+        "--encoding", "utf-8",  # the log is read back as UTF-8 (ERROR: lines, file names)
         "--no-playlist",  # a watch URL with &list= gets the video, not the whole playlist
         "--progress-template", f"download:{marker}progress {PROGRESS_FIELDS}",
         "--print", f"before_dl:{marker}title %(title)j",
@@ -268,14 +258,13 @@ def download(channel, url, folder):
         channel.send({"type": "done", "ok": False, "error": f"Can't save to {folder}: {e.strerror or e}"})
         return
 
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    log_id, log_path = new_log()
+    log_id, log_path = new_log()  # also creates DATA_DIR, yt-dlp's working folder
     marker = f"@@{secrets.token_hex(8)} "  # unguessable, so remote text can't fake our lines
     cmd = build_command(ytdlp, folder, marker)
     # yt-dlp gets its own hidden console, which ffmpeg and deno inherit, so no window flashes.
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup.wShowWindow = SW_HIDE
+    startup.wShowWindow = subprocess.SW_HIDE
     with log_path.open("wb") as out:
         out.write(f"[bridge] url: {url}\n[bridge] folder: {folder}\n".encode("utf-8"))
         out.write(f"[bridge] command: {subprocess.list2cmdline(cmd)}\n".encode("utf-8"))
@@ -286,7 +275,7 @@ def download(channel, url, folder):
             stdin=subprocess.PIPE,
             stdout=out,
             stderr=subprocess.STDOUT,
-            creationflags=CREATE_NEW_CONSOLE,
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
             startupinfo=startup,
         )
     try:
@@ -332,7 +321,7 @@ def follow(channel, proc, log_path, marker):
     pending = ""
     with log_path.open("r", encoding="utf-8", errors="replace", newline="") as f:
         while not channel.closed.is_set():
-            exited = proc.poll() is not None
+            exited = proc.poll() is not None  # checked before reading, so its last output is read
             chunk = f.read()
             pending += chunk
             *lines, pending = pending.split("\n")
@@ -372,11 +361,7 @@ def check(channel):
 
 
 def pick_folder(channel, initial, title):
-    test_answer = os.environ.get("YTDLP_BRIDGE_TEST_PICK_FILE")  # lets the automated tests answer
-    if test_answer:
-        chosen = Path(test_answer).read_text(encoding="utf-8").strip()
-    else:
-        chosen = ask_for_folder(initial, title)
+    chosen = ask_for_folder(initial, title)
     channel.send({"ok": True, "folder": str(Path(chosen)) if chosen else None})
 
 
@@ -393,7 +378,8 @@ def ask_for_folder(initial, title):
     root.withdraw()
     root.attributes("-topmost", True)  # Chrome starts us in the background; keep the dialog on top
     try:
-        start = initial if isinstance(initial, str) and is_local_path(initial) and Path(initial).is_dir() else str(downloads_dir())
+        usable = isinstance(initial, str) and is_local_path(initial) and Path(initial).is_dir()
+        start = initial if usable else str(downloads_dir())
         title = title if isinstance(title, str) and title else "Choose a download folder"
         return filedialog.askdirectory(parent=root, initialdir=start, title=title[:120]) or ""
     finally:

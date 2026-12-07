@@ -1,14 +1,10 @@
 // Sends URLs to the native helper (host/host.py), which runs yt-dlp, and shows how it goes:
 // progress on the toolbar badge, a notification when it finishes or fails.
-//
-// Ways in: the toolbar button downloads to the default folder; the right-click menu has
-// "Download" and "Download to…" (asks for a folder for that one download). Both also exist as
-// keyboard shortcuts, unassigned until set at chrome://extensions/shortcuts.
 
 importScripts('helper.js');
 
 const MENU = { parent: 'ytdlp', download: 'ytdlp-download', downloadTo: 'ytdlp-download-to' };
-const active = new Map(); // key -> { url, title, percent, logId, done }
+const active = new Map(); // key -> { title, percent, logId, done }
 let setupProblems = []; // from runSetupCheck(); shown as "!" on the icon while nothing is downloading
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -35,14 +31,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-chrome.action.onClicked.addListener(onToolbarClick);
-
-// While setup is broken, the button opens Options (which shows what's missing) instead.
-async function onToolbarClick(tab) {
-  const { setup } = await chrome.storage.session.get('setup');
-  if (setup?.problems?.length) chrome.runtime.openOptionsPage();
-  else startDownload(tab.url);
-}
+chrome.action.onClicked.addListener(tab => startDownload(tab.url));
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === 'download-to') startDownload(tab?.url, { pickFolder: true });
@@ -80,11 +69,23 @@ function urlFromMenu(info, tab) {
   return info.pageUrl ?? tab?.url;
 }
 
+// If the last check found a problem, check again (it may be fixed by now). When no download
+// can work (no helper or no yt-dlp), open Options, which says what's missing.
+async function setupBlocksDownloads() {
+  const { setup } = await chrome.storage.session.get('setup');
+  if (!setup?.problems.length) return false;
+  const fresh = await runSetupCheck();
+  if (fresh.blocking) chrome.runtime.openOptionsPage();
+  return fresh.blocking;
+}
+
 async function startDownload(url, { pickFolder = false } = {}) {
   if (!/^https?:\/\//i.test(url ?? '')) {
     notify({ title: "Can't download this", message: `Only http(s) pages work, not ${url || 'this tab'}.` });
     return;
   }
+  if (await setupBlocksDownloads()) return;
+
   // No folder set means the helper uses the Downloads folder.
   let { folder, lastPicked } = await chrome.storage.local.get(['folder', 'lastPicked']);
   if (pickFolder) {
@@ -105,7 +106,7 @@ async function startDownload(url, { pickFolder = false } = {}) {
   }
 
   const key = crypto.randomUUID();
-  const job = { url, title: url, percent: null, logId: null, done: false };
+  const job = { title: url, percent: null, logId: null, done: false };
   active.set(key, job);
   render();
 
@@ -144,7 +145,7 @@ function finish(key, job, result) {
   if (result.ok) {
     notify(
       { title: 'Downloaded', message: result.file ? baseName(result.file) : job.title,
-        contextMessage: 'Click to show in folder' },
+        ...(result.file && { contextMessage: 'Click to show in folder' }) },
       { file: result.file },
     );
   } else {
@@ -158,11 +159,11 @@ function finish(key, job, result) {
 }
 
 // Badge: progress of a single download, or the number of downloads running.
-// With nothing running, an amber "!" if the setup check found a problem.
+// With nothing running, a red "!" if the setup check found a problem.
 function render() {
   const jobs = [...active.values()];
   if (!jobs.length && setupProblems.length) {
-    chrome.action.setBadgeBackgroundColor({ color: '#e37400' });
+    chrome.action.setBadgeBackgroundColor({ color: '#d93025' });
     chrome.action.setBadgeText({ text: '!' });
     chrome.action.setTitle({ title: `yt-dlp setup problem:\n${setupProblems.join('\n')}\nClick for details.` });
     return;

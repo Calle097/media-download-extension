@@ -9,9 +9,4 @@ $key = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$name"
 New-Item -Path $key -Force | Out-Null
 Set-Item -Path $key -Value $manifest
 Write-Host "Registered $name -> $manifest"
-
-foreach ($tool in 'python', 'yt-dlp', 'ffmpeg') {
-    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-        Write-Warning "$tool was not found on PATH. The helper needs it."
-    }
-}
+Write-Host 'The extension''s Options page (Setup) shows whether Python, yt-dlp and ffmpeg are found.'

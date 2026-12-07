@@ -22,15 +22,12 @@
     }
   },
   "options_ui": {
-    "page": "options.html",
-    "open_in_tab": false
+    "page": "options.html"
   },
   "commands": {
-    "_execute_action": {
-      "description": "Download this page"
-    },
+    "_execute_action": {},
     "download-to": {
-      "description": "Download this page to a folder you choose"
+      "description": "Download to…"
     }
   },
   "icons": {
