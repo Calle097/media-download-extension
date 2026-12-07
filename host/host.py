@@ -74,9 +74,18 @@ PROGRESS_FIELDS = (
 LOG_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 LOCAL_DRIVE = re.compile(r"[A-Za-z]:")
 COOKIE_DOMAIN = re.compile(r"\.?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
-# yt-dlp's hint after "needs an account" errors: "Use --cookies-from-browser or --cookies for the
-# authentication. See ...". Its other login hint (--username and --password) doesn't match.
-LOGIN_HINT = re.compile(r"\s*Use --cookies")
+# "Needs an account" errors, on any site. Most extractors use yt-dlp's standard login error, which
+# ends in a hint for the command line: "Use --cookies-from-browser or --cookies for the
+# authentication. See ..." (or "Use --username and --password, ..."). That hint is cut off; the
+# notification offers your Chrome login instead.
+LOGIN_HINT = re.compile(r"\s*Use --(?:cookies|username)")
+# Others pass the site's own words through, without the hint: YouTube's "This video is available to
+# this channel's members on level: ...", say. A login may help there too, if your account has access.
+ACCOUNT_WORDS = re.compile(
+    r"\b(?:sign(?:ed)? ?in|log(?:ged)? ?in|login|members?|members-only|subscribers?|subscription"
+    r"|premium|patrons?|private|registered users)\b",
+    re.IGNORECASE,
+)
 FOLDERID_DOWNLOADS = uuid.UUID("374DE290-123F-4565-9164-39C4925E467B")
 
 
@@ -546,7 +555,7 @@ def follow(channel, proc, log_path, marker, cookie_file=None):
             if line.startswith("ERROR:"):
                 error = line[len("ERROR:"):].strip()
                 hint = LOGIN_HINT.search(error)  # the extension says what to do instead
-                state["needs_login"] = hint is not None
+                state["needs_login"] = hint is not None or ACCOUNT_WORDS.search(error) is not None
                 state["error"] = clip(error[:hint.start()] if hint else error)
             return
         kind, _, value = line[len(marker):].partition(" ")
