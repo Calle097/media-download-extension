@@ -17,7 +17,7 @@ toolbar click / right-click  →  extension (background.js)
                                 and sends progress back to the extension until it finishes
 ```
 
-The download keeps going if you close Chrome. You just won't get the progress or the notification.
+The download keeps going if you close Chrome. You just won't get the progress or the notification, and you can't cancel it from the extension anymore.
 
 ## Requirements
 
@@ -45,12 +45,20 @@ If a required program is missing, the toolbar icon shows a red **!**. Hover over
 
 ## Use
 
-- **Toolbar button:** downloads the current tab to your download folder.
+- **Toolbar button:** when nothing is downloading, downloads the current tab to your download folder. While downloads are running, it opens a panel instead:
+  - one row per download, with a progress bar, size, speed, time left and **✕** to cancel;
+  - **Download this page** and **Download to…** buttons, for starting another download.
+
+  Cancelling stops yt-dlp, and any ffmpeg it started, and deletes that download's partial files.
 - **Right-click → Download with yt-dlp ▸**
   - **Download:** saves to your download folder.
   - **Download to…:** asks for a folder for just this download. The dialog opens in the folder you picked last time.
 
-  On a link, both download the link. On a video or audio element, they download its file if it has a plain http(s) address, and the page otherwise. Elsewhere on the page, they download the page.
+  What gets downloaded depends on where you right-click:
+  - **A link:** the link.
+  - **A video or audio element:** its file if it has a plain http(s) address, otherwise the page.
+  - **Inside an embedded frame**, such as a video player from another site: that frame.
+  - **Anywhere else**, including images and selected text: the page.
 - **Options** (right-click the toolbar icon → Options) has three sections:
   - **Setup:** which required programs were found.
   - **Download folder:** pick the default folder, or switch back to Downloads.
@@ -58,7 +66,7 @@ If a required program is missing, the toolbar icon shows a red **!**. Hover over
 - **Keyboard shortcuts:** none are set by default. You can set two at `chrome://extensions/shortcuts`:
   - "Activate the extension", which does the same as the toolbar button.
   - "Download to…".
-- **Badge:** shows `42%` for one download, or the number of downloads running. Hover for titles.
+- **Badge:** shows `42%` for one download, or the number of downloads running. Hover over the icon to see each download's progress, speed and time left.
 - **Notification when done:** click it to show the file in Explorer. If the download failed, clicking it opens the log.
 
 ## Where things go
@@ -87,7 +95,7 @@ The helper runs programs on your PC on behalf of a browser, so it's built to kee
 - **Lock down your `PATH`.** Folders on it should be writable only by you and administrators. Anyone who can write to a `PATH` folder can swap in their own `yt-dlp.exe` or `ffmpeg.exe`.
 
 Known limits:
-- `--no-playlist` is always passed, so a watch URL with `&list=` gets only that video. A playlist or channel URL still downloads every item, and there's no cancel button yet. To stop one, end `yt-dlp.exe` in Task Manager.
+- `--no-playlist` is always passed, so a watch URL with `&list=` gets only that video. A playlist or channel URL still downloads every item. Cancel it from the panel; items that already finished stay.
 - Logs keep the full URL of every download in `%LOCALAPPDATA%\yt-dlp-bridge`.
 
 ## Troubleshooting

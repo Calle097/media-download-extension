@@ -12,8 +12,11 @@ Requests from the extension (one per helper process):
       {"type": "title", "title"}
       {"type": "progress", "status", "percent", "downloaded", "total", "speed", "eta"}  (repeated)
       {"type": "done", "ok": true, "file"} or {"type": "done", "ok": false, "error"}
-    and exits. If the extension goes away first (Chrome closed, extension reloaded),
-    the helper exits early and yt-dlp keeps running; its log is still written.
+    and exits. While it runs, the extension may send {"type": "cancel"} on the same port:
+    yt-dlp and everything it started are stopped, its partial files are deleted, and the
+    answer is {"type": "done", "ok": false, "cancelled": true, "error": "Cancelled."}.
+    If the extension goes away instead (Chrome closed, extension reloaded), the helper
+    exits early and yt-dlp keeps running; its log is still written.
   {"type": "check"}                   which tools were found (for the setup indicator)
   {"type": "pick_folder", "initial": ..., "title": ...}
       shows a folder dialog; answers {"ok": true, "folder": path, or null if cancelled}
@@ -85,6 +88,7 @@ class Channel:
     def __init__(self):
         self._lock = threading.Lock()
         self.closed = threading.Event()
+        self.cancel = threading.Event()
 
     def read(self):
         header = sys.stdin.buffer.read(4)
@@ -112,13 +116,14 @@ class Channel:
             except OSError:
                 self.closed.set()
 
-    def watch_for_disconnect(self):
-        """Set `closed` when Chrome closes the pipe. Further messages are ignored."""
+    def listen(self):
+        """In the background: set `cancel` on a cancel request, `closed` when Chrome closes the pipe."""
 
         def run():
             try:
-                while self.read() is not None:
-                    pass
+                while (message := self.read()) is not None:
+                    if isinstance(message, dict) and message.get("type") == "cancel":
+                        self.cancel.set()
             except (OSError, BadRequest):
                 pass
             self.closed.set()
@@ -237,6 +242,7 @@ def build_command(ytdlp, folder, marker):
         "--no-playlist",  # a watch URL with &list= gets the video, not the whole playlist
         "--progress-template", f"download:{marker}progress {PROGRESS_FIELDS}",
         "--print", f"before_dl:{marker}title %(title)j",
+        "--print", f"before_dl:{marker}target %(filename)j",  # where it will be saved; for cancel
         "--print", f"after_move:{marker}file %(filepath)j",
         "--no-quiet",  # --print switches quiet mode on; keep the full log
         "--batch-file", "-",  # the URL arrives on stdin
@@ -288,9 +294,47 @@ def download(channel, url, folder):
     follow(channel, proc, log_path, marker)
 
 
+def stop(proc):
+    """End yt-dlp and everything it started (ffmpeg, deno)."""
+    taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+    subprocess.run(
+        [str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    try:
+        proc.wait(10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def partial_files(target, since):
+    """Files a stopped download leaves next to its target: X.webm.part, X.f251.webm(.part),
+    .ytdl and fragment files, X.temp.webm. Never the target itself, and only files written
+    since the download started."""
+    if not target or not is_local_path(target):
+        return []
+    target = Path(target)
+    stem = re.escape(target.stem)
+    leftover = re.compile(
+        rf"{stem}\.(f[\w-]+\.)?\w+(\.part(-Frag\d+)?(\.part)?|\.ytdl)"  # in progress
+        rf"|{stem}\.f[\w-]+\.\w+"  # one finished stream of a video+audio pair
+        rf"|{stem}\.temp\.\w+"  # merge in progress
+    )
+    try:
+        candidates = list(target.parent.iterdir())
+    except OSError:
+        return []
+    return [
+        f for f in candidates
+        if leftover.fullmatch(f.name) and f.is_file() and f.stat().st_mtime >= since - 2
+    ]
+
+
 def follow(channel, proc, log_path, marker):
     """Pass yt-dlp's progress from its log to the extension until yt-dlp exits."""
-    state = {"file": None, "error": None, "last_progress": 0.0}
+    state = {"file": None, "target": None, "error": None, "last_progress": 0.0}
+    started = time.time()
 
     def decoded(value):
         try:
@@ -315,12 +359,26 @@ def follow(channel, proc, log_path, marker):
             title = decoded(value)
             if title is not None:
                 channel.send({"type": "title", "title": clip(title)})
+        elif kind == "target":
+            state["target"] = decoded(value)
         elif kind == "file":
             state["file"] = decoded(value)
 
     pending = ""
     with log_path.open("r", encoding="utf-8", errors="replace", newline="") as f:
         while not channel.closed.is_set():
+            if channel.cancel.is_set():
+                stop(proc)
+                removed = 0
+                for leftover in partial_files(state["target"], started):
+                    try:
+                        leftover.unlink()
+                        removed += 1
+                    except OSError:
+                        pass
+                log(f"cancelled yt-dlp pid={proc.pid}, removed {removed} partial file(s) ({log_path.name})")
+                channel.send({"type": "done", "ok": False, "cancelled": True, "error": "Cancelled."})
+                return
             exited = proc.poll() is not None  # checked before reading, so its last output is read
             chunk = f.read()
             pending += chunk
@@ -428,7 +486,7 @@ def main():
             if not valid_url(url):
                 channel.send({"type": "done", "ok": False, "error": f"Not an http(s) URL: {str(url)[:200]}"})
                 return
-            channel.watch_for_disconnect()
+            channel.listen()
             download(channel, url, request.get("folder"))
         elif kind == "check":
             check(channel)

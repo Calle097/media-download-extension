@@ -1,14 +1,17 @@
 // Sends URLs to the native helper (host/host.py), which runs yt-dlp, and shows how it goes:
-// progress on the toolbar badge, a notification when it finishes or fails.
+// progress on the toolbar badge and tooltip, a panel (popup.html) while downloads are running,
+// and a notification when each one finishes or fails.
 
 importScripts('helper.js');
 
 const MENU = { parent: 'ytdlp', download: 'ytdlp-download', downloadTo: 'ytdlp-download-to' };
-const active = new Map(); // key -> { title, percent, logId, done }
+// key -> { title, percent, speed, eta, downloaded, total, logId, port, done, cancelling }
+const active = new Map();
+const panels = new Set(); // ports of open popup.html panels
 let setupProblems = []; // from runSetupCheck(); shown as "!" on the icon while nothing is downloading
 
 chrome.runtime.onInstalled.addListener(() => {
-  const contexts = ['page', 'link', 'video', 'audio'];
+  const contexts = ['page', 'frame', 'link', 'image', 'selection', 'video', 'audio'];
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: MENU.parent, title: 'Download with yt-dlp', contexts });
     chrome.contextMenus.create({ id: MENU.download, parentId: MENU.parent, title: 'Download', contexts });
@@ -31,7 +34,19 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
+// Fires only while nothing is downloading; otherwise the icon opens the panel (see render()).
 chrome.action.onClicked.addListener(tab => startDownload(tab.url));
+
+chrome.runtime.onConnect.addListener(port => {
+  if (port.name !== 'panel') return;
+  panels.add(port);
+  port.onDisconnect.addListener(() => panels.delete(port));
+  port.onMessage.addListener(msg => {
+    if (msg.type === 'cancel') cancel(msg.key);
+    if (msg.type === 'start') startDownload(msg.url, { pickFolder: Boolean(msg.pickFolder) });
+  });
+  port.postMessage({ downloads: snapshot() });
+});
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === 'download-to') startDownload(tab?.url, { pickFolder: true });
@@ -62,11 +77,13 @@ chrome.notifications.onClicked.addListener(async id => {
 chrome.notifications.onClosed.addListener(id => chrome.storage.session.remove(id));
 
 // A link wins. A <video>/<audio> source is used only if it is a real http(s) URL;
-// blob: and data: sources mean the page streams it, so yt-dlp gets the page instead.
+// blob: and data: sources mean the page streams it. Otherwise the embedded frame that was
+// right-clicked (an embedded player, say), or else the page.
 function urlFromMenu(info, tab) {
   if (info.linkUrl) return info.linkUrl;
-  if (/^https?:/i.test(info.srcUrl ?? '')) return info.srcUrl;
-  return info.pageUrl ?? tab?.url;
+  const media = info.mediaType === 'video' || info.mediaType === 'audio';
+  if (media && /^https?:/i.test(info.srcUrl ?? '')) return info.srcUrl;
+  return info.frameUrl ?? info.pageUrl ?? tab?.url;
 }
 
 // If the last check found a problem, check again (it may be fixed by now). When no download
@@ -105,13 +122,12 @@ async function startDownload(url, { pickFolder = false } = {}) {
     }
   }
 
-  const key = crypto.randomUUID();
-  const job = { title: url, percent: null, logId: null, done: false };
-  active.set(key, job);
-  render();
-
   // An open port also keeps this service worker alive until the download ends.
   const port = chrome.runtime.connectNative(HOST);
+  const key = crypto.randomUUID();
+  const job = { title: url, percent: null, logId: null, port, done: false, cancelling: false };
+  active.set(key, job);
+  render();
   port.onMessage.addListener(msg => onHelperMessage(key, job, msg));
   port.onDisconnect.addListener(() => {
     const error = chrome.runtime.lastError?.message;
@@ -129,7 +145,9 @@ function onHelperMessage(key, job, msg) {
       job.title = msg.title;
       break;
     case 'progress':
-      job.percent = msg.percent;
+      Object.assign(job, {
+        percent: msg.percent, speed: msg.speed, eta: msg.eta, downloaded: msg.downloaded, total: msg.total,
+      });
       break;
     case 'done':
       finish(key, job, msg);
@@ -138,10 +156,25 @@ function onHelperMessage(key, job, msg) {
   render();
 }
 
+function cancel(key) {
+  const job = active.get(key);
+  if (!job || job.cancelling) return;
+  job.cancelling = true;
+  job.port.postMessage({ type: 'cancel' });
+  render();
+}
+
+// What the panel shows.
+function snapshot() {
+  return [...active].map(([key, { title, percent, speed, eta, downloaded, total, cancelling }]) =>
+    ({ key, title, percent, speed, eta, downloaded, total, cancelling }));
+}
+
 function finish(key, job, result) {
   job.done = true;
   active.delete(key);
   render();
+  if (result.cancelled) return;
   if (result.ok) {
     notify(
       { title: 'Downloaded', message: result.file ? baseName(result.file) : job.title,
@@ -158,22 +191,33 @@ function finish(key, job, result) {
   }
 }
 
-// Badge: progress of a single download, or the number of downloads running.
-// With nothing running, a red "!" if the setup check found a problem.
+// Badge: progress of a single download, or the number of downloads running; the tooltip has
+// a line per download. With nothing running, a red "!" if the setup check found a problem.
+// While anything runs, clicking the icon opens the panel instead of starting a download.
 function render() {
   const jobs = [...active.values()];
+  chrome.action.setPopup({ popup: jobs.length ? 'popup.html' : '' });
+  const downloads = snapshot();
+  for (const panel of panels) {
+    try {
+      panel.postMessage({ downloads });
+    } catch {
+      panels.delete(panel); // closed between its disconnect event and now
+    }
+  }
   if (!jobs.length && setupProblems.length) {
     chrome.action.setBadgeBackgroundColor({ color: '#d93025' });
     chrome.action.setBadgeText({ text: '!' });
     chrome.action.setTitle({ title: `yt-dlp setup problem:\n${setupProblems.join('\n')}\nClick for details.` });
     return;
   }
-  const pct = job => (job.percent == null ? '…' : `${Math.floor(job.percent)}%`);
-  const text = jobs.length === 1 ? pct(jobs[0]) : jobs.length > 1 ? String(jobs.length) : '';
+  const single = jobs.length === 1 && (jobs[0].percent == null ? '…' : `${Math.floor(jobs[0].percent)}%`);
   chrome.action.setBadgeBackgroundColor({ color: '#1a73e8' });
-  chrome.action.setBadgeText({ text });
+  chrome.action.setBadgeText({ text: single || (jobs.length > 1 ? String(jobs.length) : '') });
   chrome.action.setTitle({
-    title: jobs.length ? jobs.map(job => `${pct(job)}  ${job.title}`).join('\n') : 'Download with yt-dlp',
+    title: jobs.length
+      ? `${jobs.map(job => `${describeProgress(job)}  ${job.title}`).join('\n')}\nClick to see or cancel downloads.`
+      : 'Download with yt-dlp',
   });
 }
 

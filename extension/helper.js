@@ -1,6 +1,37 @@
-// Shared by background.js and options.js: requests to the native helper (host/host.py).
+// Shared by background.js, options.js and popup.js: requests to the native helper
+// (host/host.py), the setup check, and how download progress is written out.
 
 const HOST = 'local.ytdlp_bridge';
+
+function formatBytes(bytes) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (bytes >= 1000 && i < units.length - 1) {
+    bytes /= 1000;
+    i++;
+  }
+  return `${bytes >= 100 || i === 0 ? Math.round(bytes) : bytes.toFixed(1)} ${units[i]}`;
+}
+
+function formatTimeLeft(seconds) {
+  if (seconds < 60) return `${Math.round(seconds)} s left`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min left`;
+  return `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min left`;
+}
+
+// "42% · 12.3 of 45.6 MB · 1.2 MB/s · 35 s left" (size only if asked), or a word for the
+// moments without numbers. A video+audio download runs from 0 to 100% once per stream.
+function describeProgress(job, { withSize = false } = {}) {
+  if (job.cancelling) return 'Cancelling…';
+  if (job.percent == null) return 'Starting…';
+  if (job.percent >= 100) return 'Finishing…';
+  return [
+    `${Math.floor(job.percent)}%`,
+    withSize && job.total != null && job.downloaded != null && `${formatBytes(job.downloaded)} of ${formatBytes(job.total)}`,
+    job.speed != null && `${formatBytes(job.speed)}/s`,
+    job.eta != null && formatTimeLeft(job.eta),
+  ].filter(Boolean).join(' · ');
+}
 
 // One request, one reply. Uses a port rather than sendNativeMessage because an open port
 // keeps the service worker alive, which matters while the folder dialog waits for you.

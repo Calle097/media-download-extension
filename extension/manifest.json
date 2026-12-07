@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Media Download (yt-dlp)",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Download the current page, a link or a video with yt-dlp.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxsIP6Mwfh4iO1vHxaPjGKveQyf0A9cVMH77PyB7fRbzP4dCmsv6Fpy7MQpaOnUVXs4AjtA5Tb8g/jevmzPYuDELe0CjQEbqKmLWChCUEJkxg+3lzmx75MNHlxx9P8iTZ5BQSamsyfoc8noNE1WBNOqLzdnFTPZeNNcrLbtiRR4wGDZBzMUNZSzXZgKVtvIdgxazsr7WBwO4rtOKf1e7NRp3FsshEwd+LWolS+YKTKeMMlj3kcaKXCEmwAOaNRiM48Q40grmGLb5cW4JtIqTdLs9HOSzSX1kz2RBdrDkh05OKQL1R9vZtVF55rB2LjtnHUI5jz97cXLwbsaONXUjlQwIDAQAB",
   "permissions": [
